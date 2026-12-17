@@ -1,0 +1,186 @@
+import io
+import json
+
+import httpx
+import pytest
+from PIL import Image, ImageDraw
+
+from emojify.app import Emojifier, guess_name, image_from_message, modal_view, parse_command
+from emojify.fetch import FetchError, Fetcher, clean_url
+from emojify.image import MAX_BYTES, ImageError, make_emoji
+from emojify.uploader import EmojiUploader, UploadError, normalize_name, valid_name
+
+
+def png_bytes(w=400, h=200, color=(255, 0, 0, 255), border=0):
+    img = Image.new("RGBA", (w + 2 * border, h + 2 * border), (0, 0, 0, 0))
+    ImageDraw.Draw(img).rectangle([border, border, border + w - 1, border + h - 1], fill=color)
+    out = io.BytesIO()
+    img.save(out, "PNG")
+    return out.getvalue()
+
+
+def gif_bytes(frames=30, size=300, noisy=False):
+    import random
+
+    rnd = random.Random(1)
+    imgs = []
+    for i in range(frames):
+        im = Image.new("RGB", (size, size), (i * 8 % 255, 40, 200))
+        d = ImageDraw.Draw(im)
+        d.ellipse([i * 5, i * 5, i * 5 + 80, i * 5 + 80], fill=(255, 255, 0))
+        if noisy:
+            for _ in range(3000):
+                d.point((rnd.randrange(size), rnd.randrange(size)), fill=tuple(rnd.randrange(256) for _ in range(3)))
+        imgs.append(im)
+    out = io.BytesIO()
+    imgs[0].save(out, "GIF", save_all=True, append_images=imgs[1:], duration=50, loop=0)
+    return out.getvalue()
+
+
+# --- image ---------------------------------------------------------------
+
+def test_static_is_square_png_and_trimmed():
+    e = make_emoji(png_bytes(400, 200, border=100), "wide")
+    assert e.mimetype == "image/png" and e.filename == "wide.png"
+    img = Image.open(io.BytesIO(e.data))
+    assert img.size == (128, 128)
+    # Border was trimmed, so the red bar spans the full width.
+    assert img.getpixel((0, 64))[3] == 255 and img.getpixel((127, 64))[3] == 255
+    # And it's padded (transparent) top and bottom.
+    assert img.getpixel((64, 0))[3] == 0
+
+
+def test_jpeg_input():
+    out = io.BytesIO()
+    Image.new("RGB", (1000, 1000), (0, 128, 0)).save(out, "JPEG")
+    e = make_emoji(out.getvalue(), "j")
+    assert e.mimetype == "image/png" and len(e.data) <= MAX_BYTES
+
+
+def test_tiny_pixel_art_is_upscaled_crisply():
+    e = make_emoji(png_bytes(16, 16), "px")
+    assert Image.open(io.BytesIO(e.data)).size == (128, 128)
+
+
+def test_gif_stays_animated():
+    e = make_emoji(gif_bytes(), "anim")
+    assert e.mimetype == "image/gif" and e.animated and len(e.data) <= MAX_BYTES
+    img = Image.open(io.BytesIO(e.data))
+    assert img.size == (128, 128) and img.n_frames == e.frames
+    assert img.info.get("loop") == 0
+
+
+def test_big_gif_is_squeezed_under_limit():
+    e = make_emoji(gif_bytes(frames=120, size=400, noisy=True), "big")
+    assert len(e.data) <= MAX_BYTES
+
+
+def test_transparent_gif_keeps_transparency():
+    frames = []
+    for i in range(4):
+        im = Image.new("RGBA", (100, 100), (0, 0, 0, 0))
+        ImageDraw.Draw(im).rectangle([10 + i * 10, 10, 50 + i * 10, 50], fill=(0, 0, 255, 255))
+        frames.append(im)
+    out = io.BytesIO()
+    frames[0].save(out, "GIF", save_all=True, append_images=frames[1:], duration=100, loop=0, disposal=2)
+    e = make_emoji(out.getvalue(), "t")
+    img = Image.open(io.BytesIO(e.data)).convert("RGBA")
+    assert img.getpixel((0, 0))[3] == 0
+
+
+def test_garbage_is_rejected():
+    with pytest.raises(ImageError):
+        make_emoji(b"<html>nope</html>", "x")
+
+
+# --- names & parsing -----------------------------------------------------
+
+def test_names():
+    assert normalize_name(":Party Parrot:") == "party_parrot"
+    assert normalize_name("this-is_fine!!") == "this-is_fine"
+    assert valid_name("ok_1-2") and not valid_name("") and not valid_name("Nope")
+
+
+def test_parse_command():
+    assert parse_command("party parrot https://x.io/p.gif") == ("party_parrot", "https://x.io/p.gif")
+    assert parse_command("<https://x.io/p.gif> doge") == ("doge", "https://x.io/p.gif")
+    assert parse_command("doge") == ("doge", None)
+    assert clean_url("<https://a.b/c.png|c.png>") == "https://a.b/c.png"
+
+
+def test_image_from_message():
+    msg = {"files": [{"mimetype": "application/pdf", "url_private": "x"},
+                     {"mimetype": "image/gif", "name": "Party Parrot.gif",
+                      "url_private_download": "https://files.slack.com/a/pp.gif"}]}
+    url, label = image_from_message(msg)
+    assert url == "https://files.slack.com/a/pp.gif" and guess_name(label) == "party_parrot"
+    assert image_from_message({"text": "look <https://i.imgur.com/x.png>"})[0] == "https://i.imgur.com/x.png"
+    assert image_from_message({"text": "nothing here"}) is None
+
+
+def test_modal_view_roundtrips_metadata():
+    v = modal_view("doge", {"response_url": "https://hooks"}, None)
+    assert json.loads(v["private_metadata"]) == {"response_url": "https://hooks"}
+    assert {b["block_id"] for b in v["blocks"] if "block_id" in b} == {"name", "file", "url"}
+
+
+# --- fetch ---------------------------------------------------------------
+
+def test_fetch_blocks_private_addresses():
+    f = Fetcher()
+    for url in ("http://127.0.0.1/x.png", "http://192.168.1.10:3552/", "http://localhost/x", "file:///etc/passwd"):
+        with pytest.raises(FetchError):
+            f.get(url)
+
+
+def test_fetch_follows_redirects_and_only_sends_token_to_slack():
+    seen = []
+
+    def handler(req: httpx.Request):
+        seen.append((req.url.host, req.headers.get("authorization")))
+        if req.url.host == "files.slack.com":
+            return httpx.Response(302, headers={"location": "https://cdn.example.com/a.png"})
+        return httpx.Response(200, content=b"PNGDATA", headers={"content-type": "image/png"})
+
+    f = Fetcher(bot_token="xoxb-1", client=httpx.Client(transport=httpx.MockTransport(handler)), check_hosts=False)
+    assert f.get("https://files.slack.com/files-pri/T/a.png") == (b"PNGDATA", "image/png")
+    assert seen == [("files.slack.com", "Bearer xoxb-1"), ("cdn.example.com", None)]
+
+
+# --- uploader ------------------------------------------------------------
+
+def make_uploader(reply):
+    calls = []
+
+    def handler(req: httpx.Request):
+        calls.append(req)
+        return httpx.Response(200, json=reply)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler), headers={"Cookie": "d=xoxd-abc"})
+    return EmojiUploader("https://team.slack.com/", "xoxc-1", "d=xoxd-abc", client=client), calls
+
+
+def test_upload_ok_sends_multipart():
+    up, calls = make_uploader({"ok": True})
+    up.add("doge", make_emoji(png_bytes(), "doge"))
+    req = calls[0]
+    assert str(req.url) == "https://team.slack.com/api/emoji.add"
+    body = req.read()
+    assert b'name="mode"' in body and b"data" in body and b'name="token"' in body and b"xoxc-1" in body
+    assert b'filename="doge.png"' in body
+    assert req.headers["cookie"] == "d=xoxd-abc"
+
+
+def test_upload_name_taken():
+    up, _ = make_uploader({"ok": False, "error": "error_name_taken"})
+    with pytest.raises(UploadError, match="already an emoji called `:doge:`"):
+        up.add("doge", make_emoji(png_bytes(), "doge"))
+
+
+def test_emojifier_end_to_end():
+    png = png_bytes()
+    fetcher = Fetcher(client=httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, content=png, headers={"content-type": "image/png"}))), check_hosts=False)
+    up, calls = make_uploader({"ok": True})
+    assert "128×128 png" in Emojifier(fetcher, up).run("doge", "https://example.com/doge.png")
+    assert len(calls) == 1

@@ -1,0 +1,29 @@
+display_information:
+  name: emojify
+  description: Turn any image into a custom emoji
+  background_color: "#6a2c91"
+features:
+  bot_user:
+    display_name: emojify
+    always_online: true
+  slash_commands:
+    - command: /emojify
+      description: Add an image as a custom emoji
+      usage_hint: "<name> [image url]"
+      should_escape: false
+  shortcuts:
+    - name: Emojify image
+      type: message
+      callback_id: emojify_message
+      description: Add the image in this message as a custom emoji
+oauth_config:
+  scopes:
+    bot:
+      - commands
+      - files:read
+settings:
+  interactivity:
+    is_enabled: true
+  org_deploy_enabled: false
+  socket_mode_enabled: true
+  token_rotation_enabled: false

@@ -1,0 +1,24 @@
+services:
+  emojify:
+    build: .
+    image: emojify:latest
+    container_name: emojify
+    restart: unless-stopped
+    # Values come from a .env file next to this compose file
+    # (or from the project's environment settings in Arcane).
+    environment:
+      SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN:?set SLACK_BOT_TOKEN}
+      SLACK_APP_TOKEN: ${SLACK_APP_TOKEN:?set SLACK_APP_TOKEN}
+      SLACK_USER_TOKEN: ${SLACK_USER_TOKEN:?set SLACK_USER_TOKEN}
+      SLACK_USER_COOKIE: ${SLACK_USER_COOKIE:?set SLACK_USER_COOKIE}
+      EMOJIFY_PUBLIC: ${EMOJIFY_PUBLIC:-true}
+      EMOJIFY_ALLOWED_USERS: ${EMOJIFY_ALLOWED_USERS:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
