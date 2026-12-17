@@ -28,6 +28,7 @@ class Pending:
     user: str
     emoji: Emoji
     file_id: str | None = None
+    preview_error: str | None = None
     created: float = field(default_factory=time.time)
 
 
@@ -69,6 +70,9 @@ def preview_blocks(key: str, p: Pending) -> list[dict]:
             "elements": [{"type": "image", **img, "alt_text": "in chat"},
                          {"type": "mrkdwn", "text": "← how it looks in a message. Only you can see this."}],
         })
+    else:
+        why = p.preview_error or "Slack wouldn't take the preview image"
+        blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": f":warning: No preview: {why}"}]})
     blocks.append({
         "type": "actions",
         "elements": [
@@ -122,6 +126,11 @@ class AiFlow:
             time.sleep(1.5)
         except Exception as e:  # missing files:write etc. Still let them add it blind.
             log.warning("couldn't upload preview for :%s:: %s", p.name, e)
+            resp = getattr(e, "response", None)
+            if resp is not None and resp.get("error") == "missing_scope":
+                p.preview_error = "the app is missing the `files:write` scope. Add it under OAuth & Permissions and reinstall."
+            else:
+                p.preview_error = "Slack wouldn't take the preview image (see the bot's logs)"
 
     def _forget(self, client, key: str) -> Pending | None:
         with self._lock:

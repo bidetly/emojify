@@ -257,3 +257,9 @@ def test_generate_errors_are_friendly():
     gen = _openai(lambda r: httpx.Response(401, json={"error": {"message": "bad key"}}))
     with pytest.raises(GenerateError, match="API key"):
         gen.generate("x")
+
+
+def test_preview_without_image_says_why():
+    p = Pending("doge", "a dog", "U1", make_emoji(png_bytes(), "doge"), preview_error="missing `files:write`")
+    texts = json.dumps(preview_blocks("k", p))
+    assert "No preview: missing `files:write`" in texts and "slack_file" not in texts
