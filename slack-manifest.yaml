@@ -21,6 +21,7 @@ oauth_config:
     bot:
       - commands
       - files:read
+      - files:write
 settings:
   interactivity:
     is_enabled: true

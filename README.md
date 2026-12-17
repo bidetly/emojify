@@ -5,12 +5,18 @@ A Slack bot that turns any image into a custom emoji.
 ```
 /emojify party_parrot https://example.com/parrot.gif   # from a link
 /emojify party_parrot                                  # opens a form to upload a file (or paste a link)
+/emojify diamond_hands ai: ape holding glowing diamonds # AI draws it, you approve it
 /emojify                                               # help
 ```
 
 Or on any message that has an image in it: **⋯ → Emojify image**.
 
 Images are trimmed of empty borders, fitted into 128×128 (padded square with transparency) and saved as PNG. Animated GIF, WebP and APNG stay animated: they're converted to GIF and squeezed under Slack's 128 KB limit by cutting colours, then frames, then size, only as much as needed.
+
+### AI emoji
+`/emojify <name> ai: <what to draw>` asks OpenAI's image API for a picture on a transparent background, shrinks it to emoji size and shows **only you** a preview (big, and at chat size) with **Add emoji**, **Regenerate** and **Cancel**. Nothing is added until you press Add. Previews live in the bot's memory, so they expire if the bot restarts.
+
+It's optional: without `OPENAI_API_KEY` the bot works as before and says AI isn't set up. Each image costs a cent or two at `low` quality (plenty for 128 px). `EMOJIFY_AI_DAILY_LIMIT` (default 50 a day) caps spend. To get a key: sign up at <https://platform.openai.com>, add a payment method and a few dollars of credit under **Settings → Billing**, then create a key under **API keys**. OpenAI may ask you to verify the organization (**Settings → Organization → General**) before it allows image models.
 
 It runs in **Socket Mode** like [stonks](https://github.com/bidetly/stonks): no public URL, no open ports.
 
@@ -31,6 +37,8 @@ Downloads are restricted to public addresses (no `192.168.x.x`, `localhost`, etc
 1. <https://api.slack.com/apps> → **Create New App** → **From a manifest**, pick the workspace, paste [`slack-manifest.yaml`](slack-manifest.yaml).
 2. **Basic Information** → **App-Level Tokens** → **Generate Token and Scopes**, add `connections:write`. Copy the `xapp-...` token.
 3. **Install App** → install. Copy the **Bot User OAuth Token** (`xoxb-...`).
+
+The bot scopes are `commands`, `files:read` (to read images you upload or share) and `files:write` (to show AI previews; the preview file is shared nowhere and deleted afterwards). Adding a scope later means clicking **Reinstall** on the Install App page.
 
 ### 2. Your session token and cookie
 In a desktop browser where you're signed in to the workspace:
@@ -71,6 +79,10 @@ set -a; . ./.env; set +a
 | `SLACK_USER_COOKIE` | required | the `d` cookie, `xoxd-...` |
 | `EMOJIFY_PUBLIC` | `true` | announce new emoji in the channel; `false` = only you see the result |
 | `EMOJIFY_ALLOWED_USERS` | empty (anyone) | comma-separated Slack user IDs allowed to add emoji |
+| `OPENAI_API_KEY` | empty (AI off) | turns on `/emojify <name> ai: ...` |
+| `OPENAI_IMAGE_MODEL` | `gpt-image-2.6-flare` | any OpenAI image model |
+| `OPENAI_IMAGE_QUALITY` | `low` | `low`, `medium` or `high` |
+| `EMOJIFY_AI_DAILY_LIMIT` | `50` | AI images per day (0 = no limit) |
 | `SLACK_WORKSPACE_URL` | looked up | e.g. `https://yourteam.slack.com/` |
 | `EMOJIFY_COMMAND` | `/emojify` | if you rename the slash command |
 | `LOG_LEVEL` | `INFO` | |
@@ -86,6 +98,8 @@ Errors (name taken, bad image, expired session) are always shown only to the per
 - `emojify/app.py`: Bolt app: slash command, message shortcut, upload modal, Socket Mode entrypoint
 - `emojify/image.py`: trimming, resizing and GIF squeezing (Pillow)
 - `emojify/fetch.py`: safe downloads (private-address block, redirect checks, size cap)
+- `emojify/genai.py`: OpenAI image API client (falls back to cutting out a plain background if a model can't do transparency)
+- `emojify/ai.py`: the AI preview flow and its buttons
 - `emojify/uploader.py`: the `emoji.add` call and Slack's error codes
 
 ## Versioning

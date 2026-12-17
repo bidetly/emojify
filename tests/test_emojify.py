@@ -184,3 +184,76 @@ def test_emojifier_end_to_end():
     up, calls = make_uploader({"ok": True})
     assert "128×128 png" in Emojifier(fetcher, up).run("doge", "https://example.com/doge.png")
     assert len(calls) == 1
+
+
+# --- AI ------------------------------------------------------------------
+
+import base64
+
+from emojify.ai import DailyLimit, Pending, parse_ai, preview_blocks
+from emojify.genai import GenerateError, ImageGenerator, remove_background
+
+
+def test_parse_ai():
+    assert parse_ai("diamond hands ai: ape with diamonds") == ("diamond hands", "ape with diamonds")
+    assert parse_ai("doge AI:cool dog") == ("doge", "cool dog")
+    assert parse_ai("doge https://x/y.png") is None
+    assert parse_ai("ai: no name") is None
+
+
+def test_daily_limit():
+    lim = DailyLimit(2)
+    assert lim.take() and lim.take() and not lim.take()
+    assert all(DailyLimit(0).take() for _ in range(5))
+
+
+def test_preview_blocks_have_buttons_and_image():
+    p = Pending("doge", "a dog", "U1", make_emoji(png_bytes(), "doge"), file_id="F123")
+    blocks = preview_blocks("k1", p)
+    assert any(b.get("slack_file") == {"id": "F123"} for b in blocks)
+    actions = next(b for b in blocks if b["type"] == "actions")["elements"]
+    assert [a["action_id"] for a in actions] == ["emojify_ai_add", "emojify_ai_regen", "emojify_ai_cancel"]
+    assert all(a["value"] == "k1" for a in actions)
+
+
+def _openai(handler):
+    return ImageGenerator("sk-test", client=httpx.Client(transport=httpx.MockTransport(handler)))
+
+
+def test_generate_transparent():
+    png = png_bytes()
+    seen = []
+
+    def handler(req):
+        seen.append(json.loads(req.content))
+        return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(png).decode()}]})
+
+    assert _openai(handler).generate("a dog") == png
+    assert seen[0]["background"] == "transparent" and "a dog" in seen[0]["prompt"]
+
+
+def test_generate_falls_back_when_transparency_unsupported():
+    solid = io.BytesIO()
+    im = Image.new("RGB", (200, 200), "white")
+    ImageDraw.Draw(im).ellipse([50, 50, 150, 150], fill="red")
+    im.save(solid, "PNG")
+    calls = []
+
+    def handler(req):
+        body = json.loads(req.content)
+        calls.append(body)
+        if "background" in body:
+            return httpx.Response(400, json={"error": {"message": "background 'transparent' is not supported"}})
+        return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(solid.getvalue()).decode()}]})
+
+    out = Image.open(io.BytesIO(_openai(handler).generate("a ball")))
+    assert len(calls) == 2 and out.getpixel((0, 0))[3] == 0 and out.getpixel((100, 100))[3] == 255
+
+
+def test_generate_errors_are_friendly():
+    gen = _openai(lambda r: httpx.Response(400, json={"error": {"code": "moderation_blocked", "message": "no"}}))
+    with pytest.raises(GenerateError, match="safety filter"):
+        gen.generate("x")
+    gen = _openai(lambda r: httpx.Response(401, json={"error": {"message": "bad key"}}))
+    with pytest.raises(GenerateError, match="API key"):
+        gen.generate("x")

@@ -13,6 +13,11 @@ services:
       SLACK_USER_COOKIE: ${SLACK_USER_COOKIE:?set SLACK_USER_COOKIE}
       EMOJIFY_PUBLIC: ${EMOJIFY_PUBLIC:-true}
       EMOJIFY_ALLOWED_USERS: ${EMOJIFY_ALLOWED_USERS:-}
+      # Optional: AI emoji (/emojify name ai: prompt). Leave empty to turn it off.
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_IMAGE_MODEL: ${OPENAI_IMAGE_MODEL:-}
+      OPENAI_IMAGE_QUALITY: ${OPENAI_IMAGE_QUALITY:-low}
+      EMOJIFY_AI_DAILY_LIMIT: ${EMOJIFY_AI_DAILY_LIMIT:-50}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     read_only: true
     security_opt:
