@@ -32,7 +32,7 @@ HELP_TEXT = (
     "*Usage:*\n"
     "• `/emojify <name> <image url>` adds the image as `:name:`\n"
     "• `/emojify <name>` opens a form where you can upload a file\n"
-    "• `/emojify <name> ai: <what to draw>` has AI draw it; you see a private preview first\n"
+    "• `/emojify <name> ai: <what to draw>` has AI draw it; you approve it in a private preview\n"
     "• On any message with an image: *⋯ → Emojify image*\n"
     "Images are trimmed and resized to 128×128, GIFs stay animated.\n"
     f"_emojify v{__version__}_"
@@ -210,8 +210,8 @@ def create_app(emojifier: Emojifier, command: str = "/emojify", public: bool = T
             elif not valid_name(name) or not prompt:
                 ack(text=":warning: usage: `/emojify <name> ai: <what to draw>`")
             else:
-                ack(text=f":art: drawing `:{name}:`… this takes 10–30 seconds")
-                ai_flow.start(client, respond, user, name, prompt)
+                ack()
+                ai_flow.start(client, command["trigger_id"], command["response_url"], user, name, prompt)
             return
         name, url = parse_command(text)
         if url is None:

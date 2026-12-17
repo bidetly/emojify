@@ -190,7 +190,7 @@ def test_emojifier_end_to_end():
 
 import base64
 
-from emojify.ai import DailyLimit, Pending, parse_ai, preview_blocks
+from emojify.ai import DailyLimit, Pending, parse_ai, preview_view
 from emojify.genai import GenerateError, ImageGenerator, remove_background
 
 
@@ -207,13 +207,14 @@ def test_daily_limit():
     assert all(DailyLimit(0).take() for _ in range(5))
 
 
-def test_preview_blocks_have_buttons_and_image():
-    p = Pending("doge", "a dog", "U1", make_emoji(png_bytes(), "doge"), file_id="F123")
-    blocks = preview_blocks("k1", p)
-    assert any(b.get("slack_file") == {"id": "F123"} for b in blocks)
-    actions = next(b for b in blocks if b["type"] == "actions")["elements"]
-    assert [a["action_id"] for a in actions] == ["emojify_ai_add", "emojify_ai_regen", "emojify_ai_cancel"]
-    assert all(a["value"] == "k1" for a in actions)
+def test_preview_view_has_image_name_and_regen():
+    p = Pending("doge", "a dog", "U1", "https://hooks", make_emoji(png_bytes(), "doge"), file_id="F123")
+    v = preview_view("k1", p)
+    assert v["submit"]["text"] == "Add emoji" and json.loads(v["private_metadata"]) == {"key": "k1"}
+    assert any(b.get("slack_file") == {"id": "F123"} for b in v["blocks"])
+    assert v["blocks"][0]["element"]["initial_value"] == "doge"
+    actions = next(b for b in v["blocks"] if b["type"] == "actions")["elements"]
+    assert [a["action_id"] for a in actions] == ["emojify_ai_regen"]
 
 
 def _openai(handler):
@@ -260,6 +261,6 @@ def test_generate_errors_are_friendly():
 
 
 def test_preview_without_image_says_why():
-    p = Pending("doge", "a dog", "U1", make_emoji(png_bytes(), "doge"), preview_error="missing `files:write`")
-    texts = json.dumps(preview_blocks("k", p))
+    p = Pending("doge", "a dog", "U1", "https://hooks", make_emoji(png_bytes(), "doge"), preview_error="missing `files:write`")
+    texts = json.dumps(preview_view("k", p))
     assert "No preview: missing `files:write`" in texts and "slack_file" not in texts

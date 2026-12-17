@@ -1,7 +1,16 @@
-"""`/emojify <name> ai: <prompt>`: draw an emoji with AI, preview it privately, add it only on Add."""
+"""`/emojify <name> ai: <prompt>`: draw an emoji with AI, preview it privately, add it only on Add.
+
+The preview lives in a modal. A modal is posted with the bot's own token, which
+is what lets Slack show the privately uploaded preview image (a message sent
+through a slash command's response_url can't reference the bot's private
+files). The modal opens right away with a "drawing…" screen, because the
+command's trigger_id expires after 3 seconds, and is updated once the image
+is ready.
+"""
 
 from __future__ import annotations
 
+import json
 import logging
 import secrets
 import threading
@@ -10,15 +19,18 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from slack_bolt import App
+from slack_sdk.webhook import WebhookClient
 
 from .genai import GenerateError, ImageGenerator
 from .image import Emoji, ImageError, make_emoji
-from .uploader import EmojiUploader, UploadError
+from .uploader import EmojiUploader, UploadError, normalize_name, valid_name
 
 log = logging.getLogger("emojify.ai")
 
-ADD, REGEN, CANCEL = "emojify_ai_add", "emojify_ai_regen", "emojify_ai_cancel"
+MODAL = "emojify_ai_modal"
+REGEN = "emojify_ai_regen"
 PENDING_TTL = 6 * 3600  # previews older than this are forgotten
+ADD_WAIT = 2.5  # seconds we can spend on emoji.add before Slack wants the modal answered
 
 
 @dataclass
@@ -26,7 +38,8 @@ class Pending:
     name: str
     prompt: str
     user: str
-    emoji: Emoji
+    response_url: str
+    emoji: Emoji | None = None
     file_id: str | None = None
     preview_error: str | None = None
     created: float = field(default_factory=time.time)
@@ -34,8 +47,7 @@ class Pending:
 
 def parse_ai(text: str) -> tuple[str, str] | None:
     """'diamond_hands ai: ape holding diamonds' -> ('diamond_hands', 'ape holding diamonds')."""
-    lower = text.lower()
-    i = lower.find(" ai:")
+    i = text.lower().find(" ai:")
     if i > 0:
         return text[:i].strip(), text[i + 4:].strip()
     return None
@@ -58,89 +70,85 @@ class DailyLimit:
             return True
 
 
-def preview_blocks(key: str, p: Pending) -> list[dict]:
-    img = {"slack_file": {"id": p.file_id}} if p.file_id else None
+# --- views -------------------------------------------------------------------
+
+def _modal(key: str, blocks: list[dict], submit: str | None = None, close: str = "Cancel") -> dict:
+    view = {
+        "type": "modal",
+        "callback_id": MODAL,
+        "title": {"type": "plain_text", "text": "Emojify AI"},
+        "close": {"type": "plain_text", "text": close},
+        "notify_on_close": True,
+        "private_metadata": json.dumps({"key": key}),
+        "blocks": blocks,
+    }
+    if submit:
+        view["submit"] = {"type": "plain_text", "text": submit}
+    return view
+
+
+def loading_view(key: str, p: Pending, verb: str = "Drawing") -> dict:
+    return _modal(key, [
+        {"type": "section", "text": {"type": "mrkdwn", "text": f":art: *{verb} `:{p.name}:`…*\n_{p.prompt}_"}},
+        {"type": "context", "elements": [{"type": "mrkdwn", "text": "Takes 10–30 seconds. Closing this throws the drawing away."}]},
+    ])
+
+
+def error_view(key: str, p: Pending, message: str) -> dict:
+    return _modal(key, [
+        {"type": "section", "text": {"type": "mrkdwn", "text": f":warning: {message}"}},
+        {"type": "actions", "elements": [
+            {"type": "button", "action_id": REGEN, "value": key, "text": {"type": "plain_text", "text": "Try again"}},
+        ]},
+    ], close="Close")
+
+
+def preview_view(key: str, p: Pending) -> dict:
     blocks: list[dict] = [
-        {"type": "section", "text": {"type": "mrkdwn", "text": f"*`:{p.name}:`*  ·  _{p.prompt}_"}},
+        {
+            "type": "input",
+            "block_id": "name",
+            "label": {"type": "plain_text", "text": "Emoji name"},
+            "element": {"type": "plain_text_input", "action_id": "value", "initial_value": p.name, "max_length": 100},
+        },
+        {"type": "context", "elements": [{"type": "mrkdwn", "text": f"_{p.prompt}_"}]},
     ]
-    if img:
+    if p.file_id:
+        img = {"slack_file": {"id": p.file_id}}
         blocks.append({"type": "image", **img, "alt_text": p.prompt[:200]})
         blocks.append({
             "type": "context",
             "elements": [{"type": "image", **img, "alt_text": "in chat"},
-                         {"type": "mrkdwn", "text": "← how it looks in a message. Only you can see this."}],
+                         {"type": "mrkdwn", "text": "← about how big it looks in a message"}],
         })
     else:
-        why = p.preview_error or "Slack wouldn't take the preview image"
+        why = p.preview_error or "Slack wouldn't show the preview image"
         blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": f":warning: No preview: {why}"}]})
-    blocks.append({
-        "type": "actions",
-        "elements": [
-            {"type": "button", "action_id": ADD, "value": key, "style": "primary",
-             "text": {"type": "plain_text", "text": "Add emoji"}},
-            {"type": "button", "action_id": REGEN, "value": key,
-             "text": {"type": "plain_text", "text": "Regenerate"}},
-            {"type": "button", "action_id": CANCEL, "value": key, "style": "danger",
-             "text": {"type": "plain_text", "text": "Cancel"}},
-        ],
-    })
-    return blocks
+    blocks.append({"type": "actions", "elements": [
+        {"type": "button", "action_id": REGEN, "value": key, "text": {"type": "plain_text", "text": "Regenerate"}},
+    ]})
+    return _modal(key, blocks, submit="Add emoji")
 
+
+# --- flow ----------------------------------------------------------------------
 
 def register(app: App, generator: ImageGenerator, uploader: EmojiUploader, public: bool = True,
              daily_limit: int = 50) -> "AiFlow":
-    flow = AiFlow(app, generator, uploader, public, DailyLimit(daily_limit))
-    app.action(ADD)(flow.on_add)
+    flow = AiFlow(generator, uploader, public, DailyLimit(daily_limit))
     app.action(REGEN)(flow.on_regen)
-    app.action(CANCEL)(flow.on_cancel)
+    app.view_submission(MODAL)(flow.on_submit)
+    app.view_closed(MODAL)(flow.on_closed)
     return flow
 
 
 class AiFlow:
-    def __init__(self, app: App, generator: ImageGenerator, uploader: EmojiUploader, public: bool, limit: DailyLimit):
-        self.app = app
+    def __init__(self, generator: ImageGenerator, uploader: EmojiUploader, public: bool, limit: DailyLimit):
         self.generator = generator
         self.uploader = uploader
         self.public = public
         self.limit = limit
         self.pending: dict[str, Pending] = {}
         self._lock = threading.Lock()
-
-    # --- helpers -----------------------------------------------------------
-
-    def _draw(self, name: str, prompt: str) -> Emoji:
-        if not self.limit.take():
-            raise GenerateError(f"hit today's limit of {self.limit.per_day} AI emoji, try again tomorrow")
-        t0 = time.monotonic()
-        png = self.generator.generate(prompt)
-        emoji = make_emoji(png, name)
-        log.info("drew :%s: (%r) in %.1fs, %.1f KB", name, prompt, time.monotonic() - t0, len(emoji.data) / 1024)
-        return emoji
-
-    def _upload_preview(self, client, p: Pending) -> None:
-        """Private file (shared nowhere) so the preview can be shown in an ephemeral message."""
-        try:
-            resp = client.files_upload_v2(content=p.emoji.data, filename=p.emoji.filename, title=f":{p.name}: preview")
-            p.file_id = resp["file"]["id"]
-            # Slack needs a moment before a fresh file can be shown in blocks.
-            time.sleep(1.5)
-        except Exception as e:  # missing files:write etc. Still let them add it blind.
-            log.warning("couldn't upload preview for :%s:: %s", p.name, e)
-            resp = getattr(e, "response", None)
-            if resp is not None and resp.get("error") == "missing_scope":
-                p.preview_error = "the app is missing the `files:write` scope. Add it under OAuth & Permissions and reinstall."
-            else:
-                p.preview_error = "Slack wouldn't take the preview image (see the bot's logs)"
-
-    def _forget(self, client, key: str) -> Pending | None:
-        with self._lock:
-            p = self.pending.pop(key, None)
-        if p and p.file_id:
-            try:
-                client.files_delete(file=p.file_id)
-            except Exception as e:
-                log.debug("couldn't delete preview file %s: %s", p.file_id, e)
-        return p
 
     def _store(self, p: Pending) -> str:
         key = secrets.token_urlsafe(9)
@@ -151,72 +159,175 @@ class AiFlow:
             self.pending[key] = p
         return key
 
-    def _show(self, client, respond, p: Pending, replace: bool) -> None:
-        self._upload_preview(client, p)
-        key = self._store(p)
-        text = f"Preview of :{p.name}:"
-        try:
-            respond(blocks=preview_blocks(key, p), text=text, response_type="ephemeral", replace_original=replace)
-        except Exception as e:
-            # Most likely the image block wasn't ready yet; retry once after a pause.
-            log.info("preview post failed (%s), retrying", e)
-            time.sleep(3)
-            respond(blocks=preview_blocks(key, p), text=text, response_type="ephemeral", replace_original=replace)
-
-    # --- entry points ------------------------------------------------------
-
-    def start(self, client, respond, user: str, name: str, prompt: str) -> None:
-        """Called from the slash command, after it acked."""
-        try:
-            emoji = self._draw(name, prompt)
-        except (GenerateError, ImageError) as e:
-            respond(text=f":warning: {e}", response_type="ephemeral", replace_original=False)
-            return
-        self._show(client, respond, Pending(name, prompt, user, emoji), replace=False)
-
-    def _get(self, body, respond) -> tuple[str, Pending | None]:
-        key = body["actions"][0]["value"]
+    def _get(self, key: str) -> Pending | None:
         with self._lock:
-            p = self.pending.get(key)
-        if p is None:
-            respond(text=":hourglass: that preview expired (or the bot restarted). Run the command again.",
-                    replace_original=True)
-        return key, p
+            return self.pending.get(key)
 
-    def on_add(self, ack, body, client, respond):
-        ack()
-        key, p = self._get(body, respond)
-        if not p:
-            return
-        try:
-            self.uploader.add(p.name, p.emoji)
-        except UploadError as e:
-            # Keep the preview (e.g. a transient error); a taken name needs a new command anyway.
-            respond(text=f":warning: {e}", response_type="ephemeral", replace_original=False)
-            return
-        self._forget(client, key)
-        log.info("added AI emoji :%s: for %s", p.name, p.user)
-        respond(text=f"Added :{p.name}: `:{p.name}:`", replace_original=True)
-        if self.public:
-            respond(text=f"<@{p.user}> added :{p.name}: `:{p.name}:` (AI: _{p.prompt}_)",
-                    response_type="in_channel", replace_original=False)
+    def _delete_file(self, client, p: Pending) -> None:
+        if p.file_id:
+            fid, p.file_id = p.file_id, None
+            try:
+                client.files_delete(file=fid)
+            except Exception as e:
+                log.info("couldn't delete preview file %s: %s", fid, e)
 
-    def on_regen(self, ack, body, client, respond):
-        ack()
-        key, p = self._get(body, respond)
-        if not p:
-            return
-        respond(text=f":art: redrawing `:{p.name}:`…", replace_original=True)
-        self._forget(client, key)
+    def _forget(self, client, key: str) -> None:
+        with self._lock:
+            p = self.pending.pop(key, None)
+        if p:
+            self._delete_file(client, p)
+
+    def _update(self, client, view_id: str, view: dict, what: str) -> bool:
         try:
-            emoji = self._draw(p.name, p.prompt)
+            client.views_update(view_id=view_id, view=view)
+            return True
+        except Exception as e:
+            resp = getattr(e, "response", None)
+            log.warning("Slack refused %s: %s", what, resp.data if resp is not None else e)
+            return False
+
+    def _draw_and_show(self, client, key: str, p: Pending, view_id: str) -> None:
+        """Generate, upload the private preview file, and swap it into the modal."""
+        try:
+            if not self.limit.take():
+                raise GenerateError(f"hit today's limit of {self.limit.per_day} AI emoji, try again tomorrow")
+            t0 = time.monotonic()
+            png = self.generator.generate(p.prompt)
+            p.emoji = make_emoji(png, p.name)
+            log.info("drew :%s: (%r) in %.1fs, %.1f KB", p.name, p.prompt, time.monotonic() - t0,
+                     len(p.emoji.data) / 1024)
         except (GenerateError, ImageError) as e:
-            respond(text=f":warning: {e}", replace_original=True)
+            log.info("AI emoji :%s: failed: %s", p.name, e)
+            self._update(client, view_id, error_view(key, p, str(e)), "the error view")
             return
-        self._show(client, respond, Pending(p.name, p.prompt, p.user, emoji), replace=True)
 
-    def on_cancel(self, ack, body, client, respond):
+        if self._get(key) is not p:  # they closed the window while it was drawing
+            log.info("preview of :%s: was closed before it was ready", p.name)
+            return
+        try:
+            resp = client.files_upload_v2(content=p.emoji.data, filename=p.emoji.filename,
+                                          title=f":{p.name}: preview")
+            p.file_id = resp["file"]["id"]
+            p.preview_error = None
+            log.info("uploaded preview of :%s: as %s", p.name, p.file_id)
+        except Exception as e:
+            resp = getattr(e, "response", None)
+            log.warning("couldn't upload preview for :%s:: %s", p.name, resp.data if resp is not None else e)
+            if resp is not None and resp.get("error") == "missing_scope":
+                p.preview_error = "the app is missing the `files:write` scope (add it and reinstall the app)"
+            else:
+                p.preview_error = "couldn't upload the preview image (see the bot's logs)"
+
+        # A brand-new file isn't always displayable yet; Slack then rejects the
+        # view as invalid. Retry a few times, then show the preview without it.
+        for delay in (1, 2, 3, 5):
+            time.sleep(delay)
+            if self._update(client, view_id, preview_view(key, p), f"the preview of :{p.name}:"):
+                return
+            if not p.file_id or self._get(key) is not p:
+                break
+        if self._get(key) is not p:
+            self._delete_file(client, p)
+            return
+        if p.file_id:
+            self._delete_file(client, p)
+            p.preview_error = "Slack wouldn't display the preview image (see the bot's logs)"
+            if self._update(client, view_id, preview_view(key, p), f"the imageless preview of :{p.name}:"):
+                return
+        WebhookClient(p.response_url).send(
+            text=f":warning: couldn't show the preview of `:{p.name}:`, check the bot's logs",
+            response_type="ephemeral")
+
+    # --- entry points ------------------------------------------------------------
+
+    def start(self, client, trigger_id: str, response_url: str, user: str, name: str, prompt: str) -> None:
+        """Called from the slash command right after ack(): opens the modal, then draws."""
+        p = Pending(name, prompt, user, response_url)
+        key = self._store(p)
+        try:
+            resp = client.views_open(trigger_id=trigger_id, view=loading_view(key, p))
+            view_id = resp["view"]["id"]
+        except Exception:
+            log.exception("couldn't open the AI modal for :%s:", name)
+            self._forget(client, key)
+            WebhookClient(response_url).send(text=":warning: couldn't open the preview window, try again",
+                                             response_type="ephemeral")
+            return
+        try:
+            self._draw_and_show(client, key, p, view_id)
+        except Exception:
+            log.exception("AI emoji :%s: crashed", name)
+            self._update(client, view_id, error_view(key, p, "something broke, check the bot's logs"), "the error view")
+
+    def on_regen(self, ack, body, client):
         ack()
         key = body["actions"][0]["value"]
+        view_id = body["view"]["id"]
+        p = self._get(key)
+        if p is None:
+            self._update(client, view_id, _modal(key, [{"type": "section", "text": {"type": "mrkdwn",
+                         "text": ":hourglass: This preview expired (or the bot restarted). Run the command again."}}],
+                         close="Close"), "the expired view")
+            return
+        # Keep a name they typed into the box.
+        typed = ((body["view"].get("state") or {}).get("values", {}).get("name", {}).get("value") or {}).get("value")
+        if typed and valid_name(normalize_name(typed)):
+            p.name = normalize_name(typed)
+        self._delete_file(client, p)
+        self._update(client, view_id, loading_view(key, p, "Redrawing"), "the loading view")
+        try:
+            self._draw_and_show(client, key, p, view_id)
+        except Exception:
+            log.exception("AI regenerate :%s: crashed", p.name)
+            self._update(client, view_id, error_view(key, p, "something broke, check the bot's logs"), "the error view")
+
+    def on_submit(self, ack, body, client, view):
+        key = json.loads(view.get("private_metadata") or "{}").get("key", "")
+        p = self._get(key)
+        if p is None or p.emoji is None:
+            ack(response_action="errors", errors={"name": "This preview expired. Close it and run the command again."})
+            return
+        name = normalize_name(view["state"]["values"]["name"]["value"].get("value") or "")
+        if not valid_name(name):
+            ack(response_action="errors", errors={"name": "Use lowercase letters, numbers, _ and -"})
+            return
+
+        # emoji.add is quick, so try it inside Slack's 3 s window: then a taken
+        # name can be shown right on the name field for a quick rename.
+        result: dict = {}
+
+        def add():
+            try:
+                self.uploader.add(name, p.emoji)
+                result["ok"] = True
+            except UploadError as e:
+                result["error"] = e
+            except Exception as e:
+                log.exception("emoji.add crashed")
+                result["error"] = e
+
+        t = threading.Thread(target=add, daemon=True)
+        t.start()
+        t.join(ADD_WAIT)
+        if "error" in result:
+            ack(response_action="errors", errors={"name": str(result["error"])[:150]})
+            return
+        ack()  # closes the modal
+        if t.is_alive():
+            t.join(30)
+        hook = WebhookClient(p.response_url)
+        if result.get("ok"):
+            log.info("added AI emoji :%s: for %s", name, p.user)
+            self._forget(client, key)
+            if self.public:
+                hook.send(text=f"<@{p.user}> added :{name}: `:{name}:` (AI: _{p.prompt}_)", response_type="in_channel")
+            else:
+                hook.send(text=f"Added :{name}: `:{name}:`", response_type="ephemeral")
+        else:
+            err = result.get("error") or "Slack took too long to answer, check whether it was added"
+            hook.send(text=f":warning: `:{name}:` {err}", response_type="ephemeral")
+
+    def on_closed(self, ack, body, client, view):
+        ack()
+        key = json.loads(view.get("private_metadata") or "{}").get("key", "")
         self._forget(client, key)
-        respond(delete_original=True)

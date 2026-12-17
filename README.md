@@ -14,7 +14,7 @@ Or on any message that has an image in it: **⋯ → Emojify image**.
 Images are trimmed of empty borders, fitted into 128×128 (padded square with transparency) and saved as PNG. Animated GIF, WebP and APNG stay animated: they're converted to GIF and squeezed under Slack's 128 KB limit by cutting colours, then frames, then size, only as much as needed.
 
 ### AI emoji
-`/emojify <name> ai: <what to draw>` asks OpenAI's image API for a picture on a transparent background, shrinks it to emoji size and shows **only you** a preview (big, and at chat size) with **Add emoji**, **Regenerate** and **Cancel**. Nothing is added until you press Add. Previews live in the bot's memory, so they expire if the bot restarts.
+`/emojify <name> ai: <what to draw>` asks OpenAI's image API for a picture on a transparent background, shrinks it to emoji size and opens a pop-up window that only you see: the preview (big, and at chat size), an editable name, **Regenerate**, **Add emoji** and **Cancel**. Nothing is added until you press Add; if the name is taken you can rename it right there. Previews live in the bot's memory, so they expire if the bot restarts.
 
 It's optional: without `OPENAI_API_KEY` the bot works as before and says AI isn't set up. Each image costs a cent or two at `low` quality (plenty for 128 px). `EMOJIFY_AI_DAILY_LIMIT` (default 50 a day) caps spend. To get a key: sign up at <https://platform.openai.com>, add a payment method and a few dollars of credit under **Settings → Billing**, then create a key under **API keys**. OpenAI may ask you to verify the organization (**Settings → Organization → General**) before it allows image models.
 
@@ -38,7 +38,7 @@ Downloads are restricted to public addresses (no `192.168.x.x`, `localhost`, etc
 2. **Basic Information** → **App-Level Tokens** → **Generate Token and Scopes**, add `connections:write`. Copy the `xapp-...` token.
 3. **Install App** → install. Copy the **Bot User OAuth Token** (`xoxb-...`).
 
-The bot scopes are `commands`, `files:read` (to read images you upload or share) and `files:write` (to show AI previews; the preview file is shared nowhere and deleted afterwards). Adding a scope later means clicking **Reinstall** on the Install App page.
+The bot scopes are `commands`, `files:read` (to read images you upload or share) and `files:write` (to show AI previews; the preview file is shared nowhere and deleted afterwards. The preview has to be in a pop-up window, because only the bot's own token can display a private file). Adding a scope later means clicking **Reinstall** on the Install App page.
 
 ### 2. Your session token and cookie
 In a desktop browser where you're signed in to the workspace:
