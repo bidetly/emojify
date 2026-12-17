@@ -276,3 +276,11 @@ def test_prompt_is_editable_in_preview_and_error_views():
         assert "submit" in v  # input blocks need a submit button
     assert typed({"state": {"values": {"prompt": {"value": {"value": " a cat "}}}}}, "prompt") == "a cat"
     assert typed({}, "prompt") is None
+
+
+def test_loading_view_shows_prompt_verbatim():
+    from emojify.ai import loading_view
+
+    p = Pending("wow-dungeon", "world of warcraft dungeon", "U1", "https://hooks")
+    texts = [b["text"]["text"] for b in loading_view("k", p)["blocks"] if b["type"] == "section"]
+    assert "world of warcraft dungeon" in texts and not any("*" in t or "_" in t.replace(":wow-dungeon:", "") for t in texts)

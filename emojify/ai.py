@@ -89,7 +89,9 @@ def _modal(key: str, blocks: list[dict], submit: str | None = None, close: str =
 
 def loading_view(key: str, p: Pending, verb: str = "Drawing") -> dict:
     return _modal(key, [
-        {"type": "section", "text": {"type": "mrkdwn", "text": f":art: *{verb} `:{p.name}:`…*\n_{p.prompt}_"}},
+        # Plain text on purpose: mrkdwn bold/italic around a user's prompt can leave stray "*" or "_".
+        {"type": "section", "text": {"type": "plain_text", "text": f"🎨 {verb} :{p.name}: …", "emoji": False}},
+        {"type": "section", "text": {"type": "plain_text", "text": p.prompt[:2900], "emoji": False}},
         {"type": "context", "elements": [{"type": "mrkdwn", "text": "Takes 10–30 seconds. Closing this throws the drawing away."}]},
     ])
 
@@ -355,7 +357,7 @@ class AiFlow:
             log.info("added AI emoji :%s: for %s", name, p.user)
             self._forget(client, key)
             if self.public:
-                hook.send(text=f"<@{p.user}> added :{name}: `:{name}:` (AI: _{p.prompt}_)", response_type="in_channel")
+                hook.send(text=f"<@{p.user}> added :{name}: `:{name}:` (AI: “{p.prompt}”)", response_type="in_channel")
             else:
                 hook.send(text=f"Added :{name}: `:{name}:`", response_type="ephemeral")
         else:
