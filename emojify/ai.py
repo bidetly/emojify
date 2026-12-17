@@ -94,13 +94,22 @@ def loading_view(key: str, p: Pending, verb: str = "Drawing") -> dict:
     ])
 
 
+def _prompt_input(p: Pending) -> dict:
+    return {
+        "type": "input",
+        "block_id": "prompt",
+        "label": {"type": "plain_text", "text": "What to draw"},
+        "element": {"type": "plain_text_input", "action_id": "value", "initial_value": p.prompt,
+                    "multiline": True, "max_length": 1000},
+    }
+
+
 def error_view(key: str, p: Pending, message: str) -> dict:
+    # Submitting this view redraws (see on_submit), so the prompt can be fixed first.
     return _modal(key, [
         {"type": "section", "text": {"type": "mrkdwn", "text": f":warning: {message}"}},
-        {"type": "actions", "elements": [
-            {"type": "button", "action_id": REGEN, "value": key, "text": {"type": "plain_text", "text": "Try again"}},
-        ]},
-    ], close="Close")
+        _prompt_input(p),
+    ], submit="Try again", close="Close")
 
 
 def preview_view(key: str, p: Pending) -> dict:
@@ -111,7 +120,6 @@ def preview_view(key: str, p: Pending) -> dict:
             "label": {"type": "plain_text", "text": "Emoji name"},
             "element": {"type": "plain_text_input", "action_id": "value", "initial_value": p.name, "max_length": 100},
         },
-        {"type": "context", "elements": [{"type": "mrkdwn", "text": f"_{p.prompt}_"}]},
     ]
     if p.file_id:
         img = {"slack_file": {"id": p.file_id}}
@@ -124,10 +132,19 @@ def preview_view(key: str, p: Pending) -> dict:
     else:
         why = p.preview_error or "Slack wouldn't show the preview image"
         blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": f":warning: No preview: {why}"}]})
+    blocks.append(_prompt_input(p))
     blocks.append({"type": "actions", "elements": [
         {"type": "button", "action_id": REGEN, "value": key, "text": {"type": "plain_text", "text": "Regenerate"}},
     ]})
+    blocks.append({"type": "context", "elements": [{"type": "mrkdwn",
+                   "text": "Edit what to draw and hit *Regenerate* to try again, or *Add emoji* to keep this one."}]})
     return _modal(key, blocks, submit="Add emoji")
+
+
+def typed(view: dict, block: str) -> str | None:
+    """What the user currently has in an input block of the modal."""
+    v = (((view.get("state") or {}).get("values") or {}).get(block) or {}).get("value") or {}
+    return (v.get("value") or "").strip() or None
 
 
 # --- flow ----------------------------------------------------------------------
@@ -269,12 +286,22 @@ class AiFlow:
                          "text": ":hourglass: This preview expired (or the bot restarted). Run the command again."}}],
                          close="Close"), "the expired view")
             return
-        # Keep a name they typed into the box.
-        typed = ((body["view"].get("state") or {}).get("values", {}).get("name", {}).get("value") or {}).get("value")
-        if typed and valid_name(normalize_name(typed)):
-            p.name = normalize_name(typed)
-        self._delete_file(client, p)
+        self._take_edits(p, body["view"])
         self._update(client, view_id, loading_view(key, p, "Redrawing"), "the loading view")
+        self._redraw(client, key, p, view_id)
+
+    def _take_edits(self, p: Pending, view: dict) -> None:
+        """Keep the name and prompt they typed into the modal."""
+        name = typed(view, "name")
+        if name and valid_name(normalize_name(name)):
+            p.name = normalize_name(name)
+        prompt = typed(view, "prompt")
+        if prompt:
+            p.prompt = prompt
+
+    def _redraw(self, client, key: str, p: Pending, view_id: str) -> None:
+        self._delete_file(client, p)
+        p.emoji = None
         try:
             self._draw_and_show(client, key, p, view_id)
         except Exception:
@@ -284,9 +311,17 @@ class AiFlow:
     def on_submit(self, ack, body, client, view):
         key = json.loads(view.get("private_metadata") or "{}").get("key", "")
         p = self._get(key)
-        if p is None or p.emoji is None:
-            ack(response_action="errors", errors={"name": "This preview expired. Close it and run the command again."})
+        if p is None:
+            ack(response_action="errors", errors={"prompt": "This preview expired. Close it and run the command again."})
             return
+        if p.emoji is None:  # "Try again" on the error view
+            self._take_edits(p, view)
+            ack(response_action="update", view=loading_view(key, p, "Redrawing"))
+            self._redraw(client, key, p, view["id"])
+            return
+        prompt = typed(view, "prompt")
+        if prompt:
+            p.prompt = prompt
         name = normalize_name(view["state"]["values"]["name"]["value"].get("value") or "")
         if not valid_name(name):
             ack(response_action="errors", errors={"name": "Use lowercase letters, numbers, _ and -"})

@@ -264,3 +264,15 @@ def test_preview_without_image_says_why():
     p = Pending("doge", "a dog", "U1", "https://hooks", make_emoji(png_bytes(), "doge"), preview_error="missing `files:write`")
     texts = json.dumps(preview_view("k", p))
     assert "No preview: missing `files:write`" in texts and "slack_file" not in texts
+
+
+def test_prompt_is_editable_in_preview_and_error_views():
+    from emojify.ai import error_view, typed
+
+    p = Pending("doge", "a dog", "U1", "https://hooks", make_emoji(png_bytes(), "doge"), file_id="F1")
+    for v in (preview_view("k", p), error_view("k", p, "nope")):
+        prompt = next(b for b in v["blocks"] if b.get("block_id") == "prompt")
+        assert prompt["element"]["initial_value"] == "a dog" and prompt["element"]["multiline"]
+        assert "submit" in v  # input blocks need a submit button
+    assert typed({"state": {"values": {"prompt": {"value": {"value": " a cat "}}}}}, "prompt") == "a cat"
+    assert typed({}, "prompt") is None
