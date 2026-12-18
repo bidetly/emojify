@@ -171,13 +171,13 @@ function render(){
   $("#count").textContent=rows.length+" of "+all.length;
   $("#grid").innerHTML=rows.length?rows.map((r,i)=>`<div class="e" data-i="${all.indexOf(r)}" title="${esc(r.prompt||r.name)}">
     <button class="copy" data-copy=":${esc(r.name)}:" title="Copy :${esc(r.name)}:">${COPY}</button>
-    <img loading="lazy" src="${img(r)}" alt=":${esc(r.name)}:"><div class="n">:${esc(r.name)}:</div>
+    <img loading="lazy" src="${img(r)}" alt=":${esc(r.name)}:"><div class="n">${esc(r.name)}</div>
     <div class="m ${r.source==="ai"?"ai":""}">${r.source==="ai"?"AI · ":""}${esc(r.user_name||"")}</div></div>`).join("")
     :`<div id="empty">${all.length?"Nothing matches.":"No emoji yet. Go /emojify something."}</div>`;
 }
 function show(r){
   const row=(k,v)=>v?`<dt>${k}</dt><dd>${v}</dd>`:"";
-  $("#d").innerHTML=`<button class="x" onclick="d.close()">×</button><h2>:${esc(r.name)}:<button class="copy" data-copy=":${esc(r.name)}:" title="Copy :${esc(r.name)}:">${COPY} Copy</button></h2>
+  $("#d").innerHTML=`<button class="x" onclick="d.close()">×</button><h2>${esc(r.name)}<button class="copy" data-copy=":${esc(r.name)}:" title="Copy :${esc(r.name)}:">${COPY} Copy</button></h2>
   <div class="sizes"><img src="${img(r)}" style="width:128px;height:128px"><img src="${img(r)}" style="width:32px;height:32px"><img src="${img(r)}" style="width:22px;height:22px"></div>
   <dl>${row("Prompt",esc(r.prompt))}${row("Model",esc(r.model))}${row("Added by",esc(r.user_name||r.user_id))}
   ${row("Channel",r.channel_name?"#"+esc(r.channel_name):esc(r.channel_id))}${row("When",esc(when(r.created_at)))}
