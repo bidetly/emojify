@@ -89,6 +89,22 @@ class EmojiUploader:
             raise UploadError(ERRORS.get(code, f"Slack said `{code}`"), code)
         return body
 
+    def emoji_url(self, name: str) -> str:
+        """Image URL of an existing custom emoji (follows aliases)."""
+        body = self._post("emoji.list", {})
+        if not body.get("ok"):
+            code = body.get("error", "unknown")
+            raise UploadError(ERRORS.get(code, f"Slack said `{code}`").format(name=name), code)
+        emoji = body.get("emoji") or {}
+        seen = set()
+        url = emoji.get(name)
+        while url and url.startswith("alias:") and url not in seen:
+            seen.add(url)
+            url = emoji.get(url[6:])
+        if not url:
+            raise UploadError(f"there's no custom emoji called `:{name}:` (built-in emoji can't be used as a starter)")
+        return url
+
     def add(self, name: str, emoji: Emoji) -> None:
         body = self._post(
             "emoji.add",

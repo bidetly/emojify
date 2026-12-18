@@ -3,10 +3,13 @@
 A Slack bot that turns any image into a custom emoji.
 
 ```
-/emojify party_parrot https://example.com/parrot.gif   # from a link
-/emojify party_parrot                                  # opens a form to upload a file (or paste a link)
-/emojify diamond_hands ai: ape holding glowing diamonds # AI draws it, you approve it
-/emojify                                               # help
+/emojify party_parrot https://example.com/parrot.gif         # from a link
+/emojify party_parrot                                        # opens a form to upload a file (or paste a link)
+/emojify stonks_ape --ai ape in a suit riding a rocket       # AI draws it, you approve it
+/emojify pirate_parrot --ai make it a pirate --from party_parrot   # AI remixes an existing emoji
+/emojify ape2 --ai cartoon version --from https://example.com/ape.jpg  # ...or any image link
+/emojify --gallery                                           # link to the gallery
+/emojify --help
 ```
 
 Or on any message that has an image in it: **⋯ → Emojify image**.
@@ -14,7 +17,9 @@ Or on any message that has an image in it: **⋯ → Emojify image**.
 Images are trimmed of empty borders, fitted into 128×128 (padded square with transparency) and saved as PNG. Animated GIF, WebP and APNG stay animated: they're converted to GIF and squeezed under Slack's 128 KB limit by cutting colours, then frames, then size, only as much as needed.
 
 ### AI emoji
-`/emojify <name> ai: <what to draw>` asks OpenAI's image API for a picture on a transparent background, shrinks it to emoji size and opens a pop-up window that only you see: the preview (big, and at chat size), an editable name and prompt, **Regenerate** (with your edited prompt), **Add emoji** and **Cancel**. Nothing is added until you press Add; if the name is taken you can rename it right there. Previews live in the bot's memory, so they expire if the bot restarts.
+`/emojify <name> --ai <what to draw>` (the older `<name> ai: <prompt>` still works) asks OpenAI's image API for a picture on a transparent background, shrinks it to emoji size and opens a pop-up window that only you see: the preview (big, and at chat size), an editable name and prompt, **Regenerate** (with your edited prompt), **Add emoji** and **Cancel**. Nothing is added until you press Add; if the name is taken you can rename it right there. Previews live in the bot's memory, so they expire if the bot restarts.
+
+**Starter images:** add `--from <image link or emoji name>` and the AI edits that image instead of drawing from scratch (OpenAI's image edit endpoint). To remix an image someone posted, or one you upload, use **⋯ → Emojify image** on the message (or `/emojify <name>` to upload) and fill in the optional *AI remix* box. The preview window also has a *Start from* box, so you can change the starter before you hit Regenerate. Existing emoji are looked up by name through your Slack session (custom emoji only).
 
 It's optional: without `OPENAI_API_KEY` the bot works as before and says AI isn't set up. Each image costs a cent or two at `low` quality (plenty for 128 px). `EMOJIFY_AI_DAILY_LIMIT` (default 50 a day) caps spend. To get a key: sign up at <https://platform.openai.com>, add a payment method and a few dollars of credit under **Settings → Billing**, then create a key under **API keys**. OpenAI may ask you to verify the organization (**Settings → Organization → General**) before it allows image models.
 
@@ -96,7 +101,7 @@ set -a; . ./.env; set +a
 | `SLACK_USER_COOKIE` | required | the `d` cookie, `xoxd-...` |
 | `EMOJIFY_PUBLIC` | `true` | announce new emoji in the channel; `false` = only you see the result |
 | `EMOJIFY_ALLOWED_USERS` | empty (anyone) | comma-separated Slack user IDs allowed to add emoji |
-| `OPENAI_API_KEY` | empty (AI off) | turns on `/emojify <name> ai: ...` |
+| `OPENAI_API_KEY` | empty (AI off) | turns on `/emojify <name> --ai ...` |
 | `OPENAI_IMAGE_MODEL` | `gpt-image-2.6-flare` | any OpenAI image model |
 | `OPENAI_IMAGE_QUALITY` | `low` | `low`, `medium` or `high` |
 | `EMOJIFY_AI_DAILY_LIMIT` | `50` | AI images per day (0 = no limit) |
@@ -105,6 +110,7 @@ set -a; . ./.env; set +a
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | | the IAM user's key |
 | `S3_PREFIX` | `emojify/` | folder inside the bucket |
 | `GALLERY_PASSWORD` | empty (open) | basic-auth password, user `emojify` |
+| `GALLERY_URL` | empty | what `/emojify --gallery` replies with, e.g. `http://<nas>:8088` |
 | `GALLERY_HOST_PORT` | `8088` | host port for the gallery (compose only) |
 | `SLACK_WORKSPACE_URL` | looked up | e.g. `https://yourteam.slack.com/` |
 | `EMOJIFY_COMMAND` | `/emojify` | if you rename the slash command |
@@ -121,6 +127,7 @@ Errors (name taken, bad image, expired session) are always shown only to the per
 - `emojify/app.py`: Bolt app: slash command, message shortcut, upload modal, Socket Mode entrypoint
 - `emojify/image.py`: trimming, resizing and GIF squeezing (Pillow)
 - `emojify/fetch.py`: safe downloads (private-address block, redirect checks, size cap)
+- `emojify/cli.py`: parses `/emojify` arguments (`--ai`, `--from`, `--gallery`, `--help`)
 - `emojify/genai.py`: OpenAI image API client (falls back to cutting out a plain background if a model can't do transparency)
 - `emojify/ai.py`: the AI preview flow and its buttons
 - `emojify/archive.py`: S3 copies and JSON records

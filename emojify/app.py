@@ -17,7 +17,7 @@ from slack_sdk.webhook import WebhookClient
 from . import __version__
 from .archive import Archive, Context
 from .fetch import FetchError, Fetcher, clean_url, looks_like_url
-from . import ai, gallery
+from . import ai, cli, gallery
 from .genai import DEFAULT_MODEL, ImageGenerator
 from .image import ImageError, make_emoji
 from .uploader import EmojiUploader, UploadError, normalize_name, valid_name
@@ -29,15 +29,31 @@ MODAL_CALLBACK = "emojify_modal"
 SHORTCUT_CALLBACK = "emojify_message"
 IMAGE_TYPES = ["png", "jpg", "jpeg", "gif", "webp"]
 
-HELP_TEXT = (
-    "*Usage:*\n"
-    "• `/emojify <name> <image url>` adds the image as `:name:`\n"
-    "• `/emojify <name>` opens a form where you can upload a file\n"
-    "• `/emojify <name> ai: <what to draw>` has AI draw it; you approve it in a private preview\n"
-    "• On any message with an image: *⋯ → Emojify image*\n"
-    "Images are trimmed and resized to 128×128, GIFs stay animated.\n"
-    f"_emojify v{__version__}_"
-)
+def help_text(ai_on: bool = True, gallery_url: str | None = None) -> str:
+    usage = [
+        "/emojify <name> <image url>        add an image from a link",
+        "/emojify <name>                    open a form to upload a file (or paste a link)",
+    ]
+    if ai_on:
+        usage += [
+            "/emojify <name> --ai <prompt>      AI draws it; you approve it in a private preview",
+            "    --from <link | emoji_name>     AI starts from that image instead of from scratch",
+        ]
+    if gallery_url:
+        usage.append("/emojify --gallery                 link to the gallery of every emoji added")
+    usage.append("/emojify --help                    this help")
+    examples = ["`/emojify doge https://…/doge.png`"]
+    if ai_on:
+        examples += ["`/emojify stonks_ape --ai ape in a suit riding a rocket`",
+                     "`/emojify pirate_parrot --ai make it a pirate --from party_parrot`"]
+    return "\n".join([
+        "*emojify*: turn any image into a custom emoji",
+        "```" + "\n".join(usage) + "```",
+        "On a message with an image: *⋯ → Emojify image*" + (" (add a prompt there to have AI remix it)" if ai_on else ""),
+        "Examples: " + " · ".join(examples),
+        "Images are trimmed and fitted to 128×128; GIFs stay animated.",
+        f"_emojify v{__version__}_",
+    ])
 
 
 class Emojifier:
@@ -47,6 +63,12 @@ class Emojifier:
         self.fetcher = fetcher
         self.uploader = uploader
         self.archive = archive
+
+    def fetch_starter(self, ref: str) -> bytes:
+        """Image bytes for --from: a link (Slack file links too) or an existing custom emoji's name."""
+        if looks_like_url(ref):
+            return self.fetcher.get(ref)[0]
+        return self.fetcher.get(self.uploader.emoji_url(normalize_name(ref)))[0]
 
     def run(self, name: str, url: str, ctx: Context | None = None, source: str = "url") -> str:
         """Returns a short description of what was added. Raises on failure."""
@@ -64,24 +86,12 @@ class Emojifier:
         return f"{emoji.width}×{emoji.height} {kind}, {len(emoji.data) / 1024:.0f} KB"
 
 
-def parse_command(text: str) -> tuple[str, str | None]:
-    """'Party Parrot https://x/y.gif' -> ('party_parrot', 'https://x/y.gif')."""
-    words = (text or "").split()
-    url = None
-    rest = []
-    for w in words:
-        if url is None and looks_like_url(w):
-            url = clean_url(w)
-        else:
-            rest.append(w)
-    return normalize_name("_".join(rest)), url
-
-
 def error_text(e: Exception) -> str:
     return f":warning: {e}"
 
 
-def modal_view(name: str = "", metadata: dict | None = None, source_label: str | None = None) -> dict:
+def modal_view(name: str = "", metadata: dict | None = None, source_label: str | None = None,
+               ai_on: bool = False) -> dict:
     blocks: list[dict] = [
         {
             "type": "input",
@@ -127,6 +137,16 @@ def modal_view(name: str = "", metadata: dict | None = None, source_label: str |
                 },
             },
         ]
+    if ai_on:
+        blocks.append({
+            "type": "input",
+            "block_id": "ai",
+            "optional": True,
+            "label": {"type": "plain_text", "text": "AI remix (optional)"},
+            "element": {"type": "plain_text_input", "action_id": "value", "multiline": True, "max_length": 1000,
+                        "placeholder": {"type": "plain_text", "text": "e.g. make it a pirate"}},
+            "hint": {"type": "plain_text", "text": "Leave empty to add the image as is. With a prompt, AI redraws it and you get a preview first."},
+        })
     return {
         "type": "modal",
         "callback_id": MODAL_CALLBACK,
@@ -170,10 +190,13 @@ def guess_name(label: str) -> str:
 
 def create_app(emojifier: Emojifier, command: str = "/emojify", public: bool = True,
                allowed_users: set[str] | None = None, token: str | None = None,
-               generator: ImageGenerator | None = None, ai_daily_limit: int = 50) -> App:
+               generator: ImageGenerator | None = None, ai_daily_limit: int = 50,
+               gallery_url: str | None = None) -> App:
     app = App(token=token or os.environ["SLACK_BOT_TOKEN"])
-    ai_flow = (ai.register(app, generator, emojifier.uploader, public, ai_daily_limit, archive=emojifier.archive)
+    ai_flow = (ai.register(app, generator, emojifier.uploader, public, ai_daily_limit, archive=emojifier.archive,
+                           fetch_starter=emojifier.fetch_starter)
                if generator else None)
+    usage = help_text(ai_on=ai_flow is not None, gallery_url=gallery_url)
 
     def allowed(user_id: str) -> bool:
         return not allowed_users or user_id in allowed_users
@@ -201,39 +224,48 @@ def create_app(emojifier: Emojifier, command: str = "/emojify", public: bool = T
     @app.command(command)
     def emojify(ack, command, client, respond):
         user = command["user_id"]
-        text = (command.get("text") or "").strip()
-        if text.lower() in ("", "help", "?"):
-            ack(text=HELP_TEXT)
+        try:
+            args = cli.parse(command.get("text") or "")
+        except cli.UsageError as e:
+            ack(text=f":warning: {e}\n\n{usage}")
+            return
+        if args.help:
+            ack(text=usage)
+            return
+        if args.gallery:
+            ack(text=f":frame_with_picture: Every emoji the bot has added: {gallery_url}" if gallery_url
+                else ":warning: the gallery isn't set up (the bot needs `S3_BUCKET` and `GALLERY_URL`)")
             return
         if not allowed(user):
             ack(text=":no_entry: you're not on this bot's list of emoji makers")
             return
-        ai_request = ai.parse_ai(text)
-        if ai_request:
-            name, prompt = normalize_name(ai_request[0]), ai_request[1]
+        ctx = Context.from_command(command)
+        if args.ai is not None:
             if ai_flow is None:
                 ack(text=":warning: AI emoji aren't set up (the bot needs an `OPENAI_API_KEY`)")
-            elif not valid_name(name) or not prompt:
-                ack(text=":warning: usage: `/emojify <name> ai: <what to draw>`")
+            elif not valid_name(args.name):
+                ack(text=f":warning: give it a name first: `/emojify <name> --ai {args.ai}`")
             else:
                 ack()
-                ai_flow.start(client, command["trigger_id"], command["response_url"], user, name, prompt,
-                              Context.from_command(command))
+                ai_flow.start(client, command["trigger_id"], command["response_url"], user, args.name, args.ai,
+                              ctx, starter_ref=args.starter)
             return
-        name, url = parse_command(text)
-        if url is None:
+        if args.starter:
+            ack(text=":warning: `--from` only works with `--ai` (to add an image as is, just give its link)")
+            return
+        if args.url is None:
             ack()
             client.views_open(
                 trigger_id=command["trigger_id"],
-                view=modal_view(name, {"response_url": command["response_url"],
-                                       "ctx": Context.from_command(command).to_dict()}),
+                view=modal_view(args.name, {"response_url": command["response_url"], "ctx": ctx.to_dict()},
+                                ai_on=ai_flow is not None),
             )
             return
-        if not valid_name(name):
+        if not valid_name(args.name):
             ack(text=":warning: give it a name first: `/emojify <name> <image url>`")
             return
-        ack(text=f":hourglass_flowing_sand: emojifying `:{name}:`…")
-        finish(command["response_url"], Context.from_command(command), name, url, "url")
+        ack(text=f":hourglass_flowing_sand: emojifying `:{args.name}:`…")
+        finish(command["response_url"], ctx, args.name, args.url, "url")
 
     @app.shortcut(SHORTCUT_CALLBACK)
     def emojify_message(ack, shortcut, client):
@@ -251,11 +283,12 @@ def create_app(emojifier: Emojifier, command: str = "/emojify", public: bool = T
         client.views_open(
             trigger_id=shortcut["trigger_id"],
             view=modal_view(guess_name(label), {"response_url": shortcut["response_url"], "url": url,
-                                                "ctx": Context.from_payload(shortcut).to_dict()}, label),
+                                                "ctx": Context.from_payload(shortcut).to_dict()}, label,
+                            ai_on=ai_flow is not None),
         )
 
     @app.view(MODAL_CALLBACK)
-    def modal_submit(ack, body, view):
+    def modal_submit(ack, body, view, client):
         user = body["user"]["id"]
         meta = json.loads(view.get("private_metadata") or "{}")
         values = view["state"]["values"]
@@ -278,9 +311,14 @@ def create_app(emojifier: Emojifier, command: str = "/emojify", public: bool = T
         if not allowed(user):
             ack(response_action="errors", errors={"name": "You're not on this bot's list of emoji makers"})
             return
-        ack()
         ctx = Context.from_dict(meta.get("ctx"))
         ctx.user_id = ctx.user_id or user
+        prompt = ((values.get("ai") or {}).get("value") or {}).get("value")
+        if prompt and prompt.strip() and ai_flow is not None:
+            ai_flow.start_in_view(ack, client, view["id"], meta["response_url"], user, name, prompt.strip(),
+                                  ctx, starter_ref=url)
+            return
+        ack()
         finish(meta["response_url"], ctx, name, url, source)
 
     return app
@@ -350,6 +388,7 @@ def main() -> None:
         public=public,
         allowed_users=allowed_users or None,
         token=bot_token,
+        gallery_url=os.environ.get("GALLERY_URL") or None,
         generator=generator,
         ai_daily_limit=int(os.environ.get("EMOJIFY_AI_DAILY_LIMIT") or 50),
     )

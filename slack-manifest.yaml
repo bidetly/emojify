@@ -9,7 +9,7 @@ features:
   slash_commands:
     - command: /emojify
       description: Add an image as a custom emoji
-      usage_hint: "<name> [image url]"
+      usage_hint: "<name> [image url] | <name> --ai <prompt> [--from <link|emoji>] | --gallery | --help"
       should_escape: false
   shortcuts:
     - name: Emojify image

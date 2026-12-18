@@ -25,6 +25,7 @@ services:
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
       GALLERY_PASSWORD: ${GALLERY_PASSWORD:-}
+      GALLERY_URL: ${GALLERY_URL:-}   # what /emojify --gallery replies with, e.g. http://<nas>:8088
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     ports:
       - "${GALLERY_HOST_PORT:-8088}:8080"   # gallery: http://<nas>:8088/

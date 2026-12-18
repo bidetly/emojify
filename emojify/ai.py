@@ -22,6 +22,7 @@ from slack_bolt import App
 from slack_sdk.webhook import WebhookClient
 
 from .archive import Archive, Context
+from .fetch import clean_url, looks_like_url
 from .genai import GenerateError, ImageGenerator
 from .image import Emoji, ImageError, make_emoji
 from .uploader import EmojiUploader, UploadError, normalize_name, valid_name
@@ -43,16 +44,10 @@ class Pending:
     emoji: Emoji | None = None
     file_id: str | None = None
     preview_error: str | None = None
+    starter_ref: str | None = None  # --from: a link or an existing emoji name
+    starter: bytes | None = None  # its image, fetched once
     ctx: Context = field(default_factory=Context)
     created: float = field(default_factory=time.time)
-
-
-def parse_ai(text: str) -> tuple[str, str] | None:
-    """'diamond_hands ai: ape holding diamonds' -> ('diamond_hands', 'ape holding diamonds')."""
-    i = text.lower().find(" ai:")
-    if i > 0:
-        return text[:i].strip(), text[i + 4:].strip()
-    return None
 
 
 class DailyLimit:
@@ -70,6 +65,10 @@ class DailyLimit:
                 return False
             self._count += 1
             return True
+
+    def give_back(self) -> None:
+        with self._lock:
+            self._count = max(0, self._count - 1)
 
 
 # --- views -------------------------------------------------------------------
@@ -94,6 +93,9 @@ def loading_view(key: str, p: Pending, verb: str = "Drawing") -> dict:
         # Plain text on purpose: mrkdwn bold/italic around a user's prompt can leave stray "*" or "_".
         {"type": "section", "text": {"type": "plain_text", "text": f"🎨 {verb} :{p.name}: …", "emoji": False}},
         {"type": "section", "text": {"type": "plain_text", "text": p.prompt[:2900], "emoji": False}},
+    ] + ([
+        {"type": "context", "elements": [{"type": "plain_text", "text": f"Starting from: {p.starter_ref[:200]}", "emoji": False}]},
+    ] if p.starter_ref else []) + [
         {"type": "context", "elements": [{"type": "mrkdwn", "text": "Takes 10–30 seconds. Closing this throws the drawing away."}]},
     ])
 
@@ -108,11 +110,27 @@ def _prompt_input(p: Pending) -> dict:
     }
 
 
+def _starter_input(p: Pending) -> dict:
+    el = {"type": "plain_text_input", "action_id": "value", "max_length": 2000,
+          "placeholder": {"type": "plain_text", "text": "an image link, or an emoji name like party_parrot"}}
+    if p.starter_ref:
+        el["initial_value"] = p.starter_ref
+    return {
+        "type": "input",
+        "block_id": "from",
+        "optional": True,
+        "label": {"type": "plain_text", "text": "Start from (optional)"},
+        "element": el,
+        "hint": {"type": "plain_text", "text": "AI edits this image instead of drawing from scratch."},
+    }
+
+
 def error_view(key: str, p: Pending, message: str) -> dict:
     # Submitting this view redraws (see on_submit), so the prompt can be fixed first.
     return _modal(key, [
         {"type": "section", "text": {"type": "mrkdwn", "text": f":warning: {message}"}},
         _prompt_input(p),
+        _starter_input(p),
     ], submit="Try again", close="Close")
 
 
@@ -137,6 +155,7 @@ def preview_view(key: str, p: Pending) -> dict:
         why = p.preview_error or "Slack wouldn't show the preview image"
         blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": f":warning: No preview: {why}"}]})
     blocks.append(_prompt_input(p))
+    blocks.append(_starter_input(p))
     blocks.append({"type": "actions", "elements": [
         {"type": "button", "action_id": REGEN, "value": key, "text": {"type": "plain_text", "text": "Regenerate"}},
     ]})
@@ -154,9 +173,10 @@ def typed(view: dict, block: str) -> str | None:
 # --- flow ----------------------------------------------------------------------
 
 def register(app: App, generator: ImageGenerator, uploader: EmojiUploader, public: bool = True,
-             daily_limit: int = 50, archive: Archive | None = None) -> "AiFlow":
+             daily_limit: int = 50, archive: Archive | None = None, fetch_starter=None) -> "AiFlow":
     flow = AiFlow(generator, uploader, public, DailyLimit(daily_limit))
     flow.archive = archive
+    flow.fetch_starter = fetch_starter
     app.action(REGEN)(flow.on_regen)
     app.view_submission(MODAL)(flow.on_submit)
     app.view_closed(MODAL)(flow.on_closed)
@@ -171,6 +191,7 @@ class AiFlow:
         self.limit = limit
         self.pending: dict[str, Pending] = {}
         self.archive: Archive | None = None
+        self.fetch_starter = None  # ref -> image bytes; raises with a user-facing message
         self._lock = threading.Lock()
 
     def _store(self, p: Pending) -> str:
@@ -211,15 +232,26 @@ class AiFlow:
 
     def _draw_and_show(self, client, key: str, p: Pending, view_id: str) -> None:
         """Generate, upload the private preview file, and swap it into the modal."""
+        took = False
         try:
             if not self.limit.take():
                 raise GenerateError(f"hit today's limit of {self.limit.per_day} AI emoji, try again tomorrow")
+            took = True
+            if p.starter_ref and p.starter is None:
+                if self.fetch_starter is None:
+                    raise GenerateError("starter images aren't available")
+                try:
+                    p.starter = self.fetch_starter(p.starter_ref)
+                except Exception as e:
+                    raise GenerateError(f"couldn't get the starter image: {e}") from e
             t0 = time.monotonic()
-            png = self.generator.generate(p.prompt)
+            png = self.generator.generate(p.prompt, p.starter)
             p.emoji = make_emoji(png, p.name)
             log.info("drew :%s: (%r) in %.1fs, %.1f KB", p.name, p.prompt, time.monotonic() - t0,
                      len(p.emoji.data) / 1024)
         except (GenerateError, ImageError) as e:
+            if took:
+                self.limit.give_back()  # failed drawings don't count against the day's limit
             log.info("AI emoji :%s: failed: %s", p.name, e)
             self._update(client, view_id, error_view(key, p, str(e)), "the error view")
             return
@@ -264,9 +296,9 @@ class AiFlow:
     # --- entry points ------------------------------------------------------------
 
     def start(self, client, trigger_id: str, response_url: str, user: str, name: str, prompt: str,
-              ctx: Context | None = None) -> None:
+              ctx: Context | None = None, starter_ref: str | None = None) -> None:
         """Called from the slash command right after ack(): opens the modal, then draws."""
-        p = Pending(name, prompt, user, response_url, ctx=ctx or Context(user_id=user))
+        p = Pending(name, prompt, user, response_url, ctx=ctx or Context(user_id=user), starter_ref=starter_ref)
         key = self._store(p)
         try:
             resp = client.views_open(trigger_id=trigger_id, view=loading_view(key, p))
@@ -277,6 +309,18 @@ class AiFlow:
             WebhookClient(response_url).send(text=":warning: couldn't open the preview window, try again",
                                              response_type="ephemeral")
             return
+        self._run(client, key, p, view_id)
+
+    def start_in_view(self, ack, client, view_id: str, response_url: str, user: str, name: str, prompt: str,
+                      ctx: Context | None, starter_ref: str | None) -> None:
+        """From another modal's submit (e.g. upload form + AI prompt): turn that modal into the AI one."""
+        p = Pending(name, prompt, user, response_url, ctx=ctx or Context(user_id=user), starter_ref=starter_ref)
+        key = self._store(p)
+        ack(response_action="update", view=loading_view(key, p))
+        self._run(client, key, p, view_id)
+
+    def _run(self, client, key: str, p: Pending, view_id: str) -> None:
+        name = p.name
         try:
             self._draw_and_show(client, key, p, view_id)
         except Exception:
@@ -305,6 +349,12 @@ class AiFlow:
         prompt = typed(view, "prompt")
         if prompt:
             p.prompt = prompt
+        state = (view.get("state") or {}).get("values") or {}
+        if "from" in state:  # only views that show the box
+            ref = typed(view, "from")
+            ref = (clean_url(ref) if looks_like_url(ref) else ref.strip(":")) if ref else None
+            if ref != p.starter_ref:
+                p.starter_ref, p.starter = ref, None
 
     def _redraw(self, client, key: str, p: Pending, view_id: str) -> None:
         self._delete_file(client, p)
@@ -361,7 +411,8 @@ class AiFlow:
         if result.get("ok"):
             log.info("added AI emoji :%s: for %s", name, p.user)
             if self.archive:
-                self.archive.save(name, p.emoji, p.ctx, "ai", prompt=p.prompt, model=self.generator.model)
+                self.archive.save(name, p.emoji, p.ctx, "ai", prompt=p.prompt, model=self.generator.model,
+                                  source_url=p.starter_ref if p.starter_ref and looks_like_url(p.starter_ref) else None)
             self._forget(client, key)
             if self.public:
                 hook.send(text=f"<@{p.user}> added :{name}: `:{name}:` (AI: “{p.prompt}”)", response_type="in_channel")

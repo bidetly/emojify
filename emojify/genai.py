@@ -12,6 +12,8 @@ from PIL import Image, ImageDraw
 log = logging.getLogger("emojify.genai")
 
 API_URL = "https://api.openai.com/v1/images/generations"
+EDIT_URL = "https://api.openai.com/v1/images/edits"
+STARTER_MAX = 1024  # px; starter images are shrunk to this before sending
 DEFAULT_MODEL = "gpt-image-2.6-flare"
 
 STYLE = (
@@ -19,6 +21,13 @@ STYLE = (
     "One bold, simple subject, centered and filling most of the frame, thick clean outlines, "
     "high contrast, flat colours, still readable at 32x32 pixels. "
     "No text or lettering unless the description asks for it. No border, no frame, no drop shadow. "
+    "{background}"
+)
+EDIT_STYLE = (
+    "Turn the attached image into a single custom Slack emoji: {prompt}. "
+    "Keep what makes the original recognisable. One bold, simple subject, centered and filling most of the "
+    "frame, thick clean outlines, high contrast, still readable at 32x32 pixels. "
+    "No text or lettering unless the description asks for it. No border, no frame. "
     "{background}"
 )
 BG_TRANSPARENT = "Transparent background."
@@ -40,10 +49,11 @@ class ImageGenerator:
         )
         self._transparent_ok = True  # flips off if the model rejects background=transparent
 
-    def _request(self, prompt: str, transparent: bool) -> httpx.Response:
+    def _request(self, prompt: str, transparent: bool, starter: str | None = None) -> httpx.Response:
+        style = EDIT_STYLE if starter else STYLE
         body = {
             "model": self.model,
-            "prompt": STYLE.format(prompt=prompt, background=BG_TRANSPARENT if transparent else BG_PLAIN),
+            "prompt": style.format(prompt=prompt, background=BG_TRANSPARENT if transparent else BG_PLAIN),
             "size": "1024x1024",
             "quality": self.quality,
             "output_format": "png",
@@ -51,20 +61,26 @@ class ImageGenerator:
         }
         if transparent:
             body["background"] = "transparent"
+        if starter:
+            body["images"] = [{"image_url": starter}]
         try:
-            return self._client.post(API_URL, json=body)
+            return self._client.post(EDIT_URL if starter else API_URL, json=body)
         except httpx.TimeoutException as e:
             raise GenerateError("the image model took too long, try again") from e
         except httpx.HTTPError as e:
             raise GenerateError(f"couldn't reach OpenAI: {e.__class__.__name__}") from e
 
-    def generate(self, prompt: str) -> bytes:
-        """Returns PNG bytes, with a transparent background when possible."""
-        r = self._request(prompt, self._transparent_ok)
+    def generate(self, prompt: str, starter: bytes | None = None) -> bytes:
+        """Returns PNG bytes, with a transparent background when possible.
+
+        With a starter image the model edits that image instead of drawing from scratch.
+        """
+        data_url = starter_data_url(starter) if starter else None
+        r = self._request(prompt, self._transparent_ok, data_url)
         if r.status_code == 400 and self._transparent_ok and "background" in r.text.lower():
             log.info("%s rejected background=transparent; using a plain background and cutting it out", self.model)
             self._transparent_ok = False
-            r = self._request(prompt, False)
+            r = self._request(prompt, False, data_url)
         if r.status_code != 200:
             raise GenerateError(_explain(r))
         try:
@@ -91,6 +107,23 @@ def _explain(r: httpx.Response) -> str:
         return "OpenAI wants the organization verified before it will generate images (platform.openai.com → Settings → Organization)"
     log.warning("OpenAI image error %s: %s", r.status_code, r.text[:500])
     return f"OpenAI error: {msg}"
+
+
+def starter_data_url(data: bytes) -> str:
+    """Any image (PNG/JPEG/GIF/WebP, first frame if animated) -> a PNG data URL, at most STARTER_MAX px."""
+    try:
+        img = Image.open(io.BytesIO(data))
+        img.seek(0)
+        img = img.convert("RGBA")
+    except Exception as e:
+        raise GenerateError("couldn't read the starter image (PNG, GIF, JPEG or WebP)") from e
+    img.thumbnail((STARTER_MAX, STARTER_MAX), Image.Resampling.LANCZOS)
+    if max(img.size) < 256:  # tiny emoji: give the model something to look at
+        scale = 512 // max(img.size)
+        img = img.resize((img.width * scale, img.height * scale), Image.Resampling.NEAREST)
+    out = io.BytesIO()
+    img.save(out, "PNG")
+    return "data:image/png;base64," + base64.b64encode(out.getvalue()).decode()
 
 
 def remove_background(png: bytes, tolerance: int = 40) -> bytes:

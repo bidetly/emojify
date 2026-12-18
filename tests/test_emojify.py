@@ -5,7 +5,8 @@ import httpx
 import pytest
 from PIL import Image, ImageDraw
 
-from emojify.app import Emojifier, guess_name, image_from_message, modal_view, parse_command
+from emojify.app import Emojifier, guess_name, help_text, image_from_message, modal_view
+from emojify import cli
 from emojify.fetch import FetchError, Fetcher, clean_url
 from emojify.image import MAX_BYTES, ImageError, make_emoji
 from emojify.uploader import EmojiUploader, UploadError, normalize_name, valid_name
@@ -101,11 +102,37 @@ def test_names():
     assert valid_name("ok_1-2") and not valid_name("") and not valid_name("Nope")
 
 
-def test_parse_command():
-    assert parse_command("party parrot https://x.io/p.gif") == ("party_parrot", "https://x.io/p.gif")
-    assert parse_command("<https://x.io/p.gif> doge") == ("doge", "https://x.io/p.gif")
-    assert parse_command("doge") == ("doge", None)
+def test_parse_plain():
+    a = cli.parse("party parrot https://x.io/p.gif")
+    assert (a.name, a.url, a.ai) == ("party_parrot", "https://x.io/p.gif", None)
+    assert cli.parse("<https://x.io/p.gif> doge").name == "doge"
+    assert cli.parse("doge").url is None
     assert clean_url("<https://a.b/c.png|c.png>") == "https://a.b/c.png"
+
+
+def test_parse_flags():
+    a = cli.parse("stonks ape --ai ape in a suit riding a rocket")
+    assert (a.name, a.ai, a.starter) == ("stonks_ape", "ape in a suit riding a rocket", None)
+    a = cli.parse("pirate_parrot --ai make it a pirate --from :party_parrot:")
+    assert (a.ai, a.starter) == ("make it a pirate", "party_parrot")
+    a = cli.parse("x --from https://e.com/a.png --ai cartoon")
+    assert (a.ai, a.starter) == ("cartoon", "https://e.com/a.png")
+    a = cli.parse("x https://e.com/a.png --ai cartoon")  # link + --ai means "start from this"
+    assert (a.url, a.starter) == (None, "https://e.com/a.png")
+    assert cli.parse("doge —ai em dash from macOS").ai == "em dash from macOS"
+    assert cli.parse("diamond hands ai: ape").ai == "ape"  # old form still works
+    assert cli.parse("--gallery").gallery and cli.parse("--help").help and cli.parse("").help
+    assert cli.parse("-h").help and cli.parse("help").help
+    for bad in ("doge --ai", "doge --ai x --from"):
+        with pytest.raises(cli.UsageError):
+            cli.parse(bad)
+
+
+def test_help_text():
+    t = help_text(ai_on=True, gallery_url="http://g")
+    assert "--ai" in t and "--from" in t and "--gallery" in t
+    t = help_text(ai_on=False, gallery_url=None)
+    assert "--ai" not in t and "--gallery" not in t and "--help" in t
 
 
 def test_image_from_message():
@@ -190,15 +217,8 @@ def test_emojifier_end_to_end():
 
 import base64
 
-from emojify.ai import DailyLimit, Pending, parse_ai, preview_view
+from emojify.ai import DailyLimit, Pending, preview_view
 from emojify.genai import GenerateError, ImageGenerator, remove_background
-
-
-def test_parse_ai():
-    assert parse_ai("diamond hands ai: ape with diamonds") == ("diamond hands", "ape with diamonds")
-    assert parse_ai("doge AI:cool dog") == ("doge", "cool dog")
-    assert parse_ai("doge https://x/y.png") is None
-    assert parse_ai("ai: no name") is None
 
 
 def test_daily_limit():
@@ -358,3 +378,24 @@ def test_gallery_serves_page_json_images_and_auth():
         assert opener.open(base + "/healthz").read() == b"ok"
     finally:
         httpd.shutdown()
+
+
+def test_generate_with_starter_uses_edit_endpoint():
+    png = png_bytes()
+    seen = []
+
+    def handler(req):
+        seen.append((str(req.url), json.loads(req.content)))
+        return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(png).decode()}]})
+
+    _openai(handler).generate("make it a pirate", starter=gif_bytes(frames=3))
+    url, body = seen[0]
+    assert url.endswith("/v1/images/edits") and "Turn the attached image" in body["prompt"]
+    assert body["images"][0]["image_url"].startswith("data:image/png;base64,")
+
+
+def test_emoji_url_follows_aliases():
+    up, _ = make_uploader({"ok": True, "emoji": {"pp": "alias:party_parrot", "party_parrot": "https://emoji.slack-edge.com/T/pp.gif"}})
+    assert up.emoji_url("pp") == "https://emoji.slack-edge.com/T/pp.gif"
+    with pytest.raises(UploadError, match="no custom emoji"):
+        up.emoji_url("thumbsup")
