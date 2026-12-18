@@ -6,6 +6,7 @@ A Slack bot that turns any image into a custom emoji.
 /emojify party_parrot https://example.com/parrot.gif         # from a link
 /emojify party_parrot                                        # opens a form to upload a file (or paste a link)
 /emojify stonks_ape --ai ape in a suit riding a rocket       # AI draws it, you approve it
+/emojify stonks_ape --ai                                     # form: prompt + optional starter image (upload, link or emoji)
 /emojify pirate_parrot --ai make it a pirate --from party_parrot   # AI remixes an existing emoji
 /emojify ape2 --ai cartoon version --from https://example.com/ape.jpg  # ...or any image link
 /emojify --gallery                                           # link to the gallery

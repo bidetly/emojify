@@ -27,7 +27,7 @@ class UsageError(Exception):
 class Args:
     name: str = ""
     url: str | None = None
-    ai: str | None = None  # the prompt, when --ai was given
+    ai: str | None = None  # the prompt, when --ai was given ("" = open the AI form)
     starter: str | None = None  # --from: an image link or an existing emoji name
     gallery: bool = False
     help: bool = False
@@ -85,9 +85,7 @@ def parse(text: str) -> Args:
 
     a.name = normalize_name("_".join(name_words))
     if ai_words is not None:
-        a.ai = " ".join(ai_words).strip()
-        if not a.ai:
-            raise UsageError("`--ai` needs a description, e.g. `/emojify doge --ai shiba in sunglasses`")
+        a.ai = " ".join(ai_words).strip()  # empty: open the AI form to fill in
         if a.url and not a.starter:  # "/emojify x https://img --ai make it a pirate"
             a.starter, a.url = a.url, None
     return a

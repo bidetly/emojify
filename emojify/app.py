@@ -37,6 +37,7 @@ def help_text(ai_on: bool = True, gallery_url: str | None = None) -> str:
     if ai_on:
         usage += [
             "/emojify <name> --ai <prompt>      AI draws it; you approve it in a private preview",
+            "/emojify <name> --ai               form for the prompt and a starter image (upload, link or emoji)",
             "    --from <link | emoji_name>     AI starts from that image instead of from scratch",
         ]
     if gallery_url:
@@ -158,6 +159,44 @@ def modal_view(name: str = "", metadata: dict | None = None, source_label: str |
     }
 
 
+def ai_form_view(name: str, metadata: dict, prompt: str = "", starter: str | None = None) -> dict:
+    """`/emojify <name> --ai` with no prompt: a form for the prompt and an optional starter image."""
+    from_el = {"type": "plain_text_input", "action_id": "value", "max_length": 2000,
+               "placeholder": {"type": "plain_text", "text": "https://…/cat.png or an emoji name like party_parrot"}}
+    if starter:
+        from_el["initial_value"] = starter
+    prompt_el = {"type": "plain_text_input", "action_id": "value", "multiline": True, "max_length": 1000,
+                 "placeholder": {"type": "plain_text", "text": "ape in a suit riding a rocket"}}
+    if prompt:
+        prompt_el["initial_value"] = prompt
+    name_el = {"type": "plain_text_input", "action_id": "value", "max_length": 100,
+               "placeholder": {"type": "plain_text", "text": "stonks_ape"}}
+    if name:
+        name_el["initial_value"] = name
+    return {
+        "type": "modal",
+        "callback_id": MODAL_CALLBACK,
+        "title": {"type": "plain_text", "text": "Emojify AI"},
+        "submit": {"type": "plain_text", "text": "Draw it"},
+        "close": {"type": "plain_text", "text": "Cancel"},
+        "private_metadata": json.dumps({**metadata, "ai_form": True}),
+        "blocks": [
+            {"type": "input", "block_id": "name", "label": {"type": "plain_text", "text": "Emoji name"},
+             "element": name_el, "hint": {"type": "plain_text", "text": "Lowercase letters, numbers, _ and -"}},
+            {"type": "input", "block_id": "ai", "label": {"type": "plain_text", "text": "What to draw"},
+             "element": prompt_el},
+            {"type": "header", "text": {"type": "plain_text", "text": "Starter image (optional)"}},
+            {"type": "context", "elements": [{"type": "mrkdwn", "text":
+                "Give the AI an image to remix instead of drawing from scratch. Leave both empty to start from nothing."}]},
+            {"type": "input", "block_id": "file", "optional": True,
+             "label": {"type": "plain_text", "text": "Upload or drop an image"},
+             "element": {"type": "file_input", "action_id": "value", "filetypes": IMAGE_TYPES, "max_files": 1}},
+            {"type": "input", "block_id": "from", "optional": True,
+             "label": {"type": "plain_text", "text": "…or a link or existing emoji"}, "element": from_el},
+        ],
+    }
+
+
 def image_from_message(message: dict) -> tuple[str, str] | None:
     """(url, label) for the first image in a message: a file, an unfurl, or a bare link."""
     for f in message.get("files") or []:
@@ -240,6 +279,12 @@ def create_app(emojifier: Emojifier, command: str = "/emojify", public: bool = T
             ack(text=":no_entry: you're not on this bot's list of emoji makers")
             return
         ctx = Context.from_command(command)
+        if args.ai == "" and ai_flow is not None:
+            ack()
+            client.views_open(trigger_id=command["trigger_id"],
+                              view=ai_form_view(args.name, {"response_url": command["response_url"],
+                                                            "ctx": ctx.to_dict()}, starter=args.starter))
+            return
         if args.ai is not None:
             if ai_flow is None:
                 ack(text=":warning: AI emoji aren't set up (the bot needs an `OPENAI_API_KEY`)")
@@ -295,6 +340,26 @@ def create_app(emojifier: Emojifier, command: str = "/emojify", public: bool = T
         name = normalize_name(values["name"]["value"].get("value") or "")
         if not valid_name(name):
             ack(response_action="errors", errors={"name": "Use lowercase letters, numbers, _ and -"})
+            return
+        if meta.get("ai_form"):
+            prompt = (((values.get("ai") or {}).get("value") or {}).get("value") or "").strip()
+            if not prompt:
+                ack(response_action="errors", errors={"ai": "Describe what to draw"})
+                return
+            files = (values.get("file") or {}).get("value", {}).get("files") or []
+            typed = (((values.get("from") or {}).get("value") or {}).get("value") or "").strip()
+            starter = None
+            if files:
+                starter = files[0].get("url_private_download") or files[0].get("url_private")
+            elif typed:
+                starter = clean_url(typed) if looks_like_url(typed) else typed.strip(":")
+            if not allowed(user):
+                ack(response_action="errors", errors={"name": "You're not on this bot's list of emoji makers"})
+                return
+            ctx = Context.from_dict(meta.get("ctx"))
+            ctx.user_id = ctx.user_id or user
+            ai_flow.start_in_view(ack, client, view["id"], meta["response_url"], user, name, prompt, ctx,
+                                  starter_ref=starter)
             return
         url = meta.get("url")
         source = "message" if url else "upload"

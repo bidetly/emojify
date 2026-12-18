@@ -123,7 +123,8 @@ def test_parse_flags():
     assert cli.parse("diamond hands ai: ape").ai == "ape"  # old form still works
     assert cli.parse("--gallery").gallery and cli.parse("--help").help and cli.parse("").help
     assert cli.parse("-h").help and cli.parse("help").help
-    for bad in ("doge --ai", "doge --ai x --from"):
+    assert cli.parse("doge --ai").ai == ""  # opens the AI form
+    for bad in ("doge --ai x --from",):
         with pytest.raises(cli.UsageError):
             cli.parse(bad)
 
