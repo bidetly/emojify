@@ -18,7 +18,16 @@ services:
       OPENAI_IMAGE_MODEL: ${OPENAI_IMAGE_MODEL:-}
       OPENAI_IMAGE_QUALITY: ${OPENAI_IMAGE_QUALITY:-low}
       EMOJIFY_AI_DAILY_LIMIT: ${EMOJIFY_AI_DAILY_LIMIT:-50}
+      # Optional: keep every emoji in S3 and serve a gallery. Leave S3_BUCKET empty to turn it off.
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_PREFIX: ${S3_PREFIX:-emojify/}
+      AWS_REGION: ${AWS_REGION:-us-west-2}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      GALLERY_PASSWORD: ${GALLERY_PASSWORD:-}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "${GALLERY_HOST_PORT:-8088}:8080"   # gallery: http://<nas>:8088/
     read_only: true
     security_opt:
       - no-new-privileges:true

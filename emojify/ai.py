@@ -21,6 +21,7 @@ from datetime import date
 from slack_bolt import App
 from slack_sdk.webhook import WebhookClient
 
+from .archive import Archive, Context
 from .genai import GenerateError, ImageGenerator
 from .image import Emoji, ImageError, make_emoji
 from .uploader import EmojiUploader, UploadError, normalize_name, valid_name
@@ -42,6 +43,7 @@ class Pending:
     emoji: Emoji | None = None
     file_id: str | None = None
     preview_error: str | None = None
+    ctx: Context = field(default_factory=Context)
     created: float = field(default_factory=time.time)
 
 
@@ -152,8 +154,9 @@ def typed(view: dict, block: str) -> str | None:
 # --- flow ----------------------------------------------------------------------
 
 def register(app: App, generator: ImageGenerator, uploader: EmojiUploader, public: bool = True,
-             daily_limit: int = 50) -> "AiFlow":
+             daily_limit: int = 50, archive: Archive | None = None) -> "AiFlow":
     flow = AiFlow(generator, uploader, public, DailyLimit(daily_limit))
+    flow.archive = archive
     app.action(REGEN)(flow.on_regen)
     app.view_submission(MODAL)(flow.on_submit)
     app.view_closed(MODAL)(flow.on_closed)
@@ -167,6 +170,7 @@ class AiFlow:
         self.public = public
         self.limit = limit
         self.pending: dict[str, Pending] = {}
+        self.archive: Archive | None = None
         self._lock = threading.Lock()
 
     def _store(self, p: Pending) -> str:
@@ -259,9 +263,10 @@ class AiFlow:
 
     # --- entry points ------------------------------------------------------------
 
-    def start(self, client, trigger_id: str, response_url: str, user: str, name: str, prompt: str) -> None:
+    def start(self, client, trigger_id: str, response_url: str, user: str, name: str, prompt: str,
+              ctx: Context | None = None) -> None:
         """Called from the slash command right after ack(): opens the modal, then draws."""
-        p = Pending(name, prompt, user, response_url)
+        p = Pending(name, prompt, user, response_url, ctx=ctx or Context(user_id=user))
         key = self._store(p)
         try:
             resp = client.views_open(trigger_id=trigger_id, view=loading_view(key, p))
@@ -355,6 +360,8 @@ class AiFlow:
         hook = WebhookClient(p.response_url)
         if result.get("ok"):
             log.info("added AI emoji :%s: for %s", name, p.user)
+            if self.archive:
+                self.archive.save(name, p.emoji, p.ctx, "ai", prompt=p.prompt, model=self.generator.model)
             self._forget(client, key)
             if self.public:
                 hook.send(text=f"<@{p.user}> added :{name}: `:{name}:` (AI: “{p.prompt}”)", response_type="in_channel")

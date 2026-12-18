@@ -15,8 +15,9 @@ from slack_sdk.errors import SlackApiError
 from slack_sdk.webhook import WebhookClient
 
 from . import __version__
+from .archive import Archive, Context
 from .fetch import FetchError, Fetcher, clean_url, looks_like_url
-from . import ai
+from . import ai, gallery
 from .genai import DEFAULT_MODEL, ImageGenerator
 from .image import ImageError, make_emoji
 from .uploader import EmojiUploader, UploadError, normalize_name, valid_name
@@ -42,16 +43,19 @@ HELP_TEXT = (
 class Emojifier:
     """The actual work: download, convert, upload. Kept apart from Slack plumbing for tests."""
 
-    def __init__(self, fetcher: Fetcher, uploader: EmojiUploader):
+    def __init__(self, fetcher: Fetcher, uploader: EmojiUploader, archive: Archive | None = None):
         self.fetcher = fetcher
         self.uploader = uploader
+        self.archive = archive
 
-    def run(self, name: str, url: str) -> str:
+    def run(self, name: str, url: str, ctx: Context | None = None, source: str = "url") -> str:
         """Returns a short description of what was added. Raises on failure."""
         t0 = time.monotonic()
         data, _ = self.fetcher.get(url)
         emoji = make_emoji(data, name)
         self.uploader.add(name, emoji)
+        if self.archive:
+            self.archive.save(name, emoji, ctx or Context(), source, source_url=url)
         kind = f"animated, {emoji.frames} frames" if emoji.animated else "png"
         log.info(
             "added :%s: (%s, %dx%d, %.1f KB) in %.1fs",
@@ -168,15 +172,17 @@ def create_app(emojifier: Emojifier, command: str = "/emojify", public: bool = T
                allowed_users: set[str] | None = None, token: str | None = None,
                generator: ImageGenerator | None = None, ai_daily_limit: int = 50) -> App:
     app = App(token=token or os.environ["SLACK_BOT_TOKEN"])
-    ai_flow = ai.register(app, generator, emojifier.uploader, public, ai_daily_limit) if generator else None
+    ai_flow = (ai.register(app, generator, emojifier.uploader, public, ai_daily_limit, archive=emojifier.archive)
+               if generator else None)
 
     def allowed(user_id: str) -> bool:
         return not allowed_users or user_id in allowed_users
 
-    def finish(respond_url: str, user_id: str, name: str, url: str) -> None:
+    def finish(respond_url: str, ctx: Context, name: str, url: str, source: str) -> None:
+        user_id = ctx.user_id
         hook = WebhookClient(respond_url)
         try:
-            detail = emojifier.run(name, url)
+            detail = emojifier.run(name, url, ctx, source)
         except (FetchError, ImageError, UploadError) as e:
             log.info("emojify :%s: failed: %s", name, e)
             hook.send(text=error_text(e), response_type="ephemeral", replace_original=False)
@@ -211,21 +217,23 @@ def create_app(emojifier: Emojifier, command: str = "/emojify", public: bool = T
                 ack(text=":warning: usage: `/emojify <name> ai: <what to draw>`")
             else:
                 ack()
-                ai_flow.start(client, command["trigger_id"], command["response_url"], user, name, prompt)
+                ai_flow.start(client, command["trigger_id"], command["response_url"], user, name, prompt,
+                              Context.from_command(command))
             return
         name, url = parse_command(text)
         if url is None:
             ack()
             client.views_open(
                 trigger_id=command["trigger_id"],
-                view=modal_view(name, {"response_url": command["response_url"]}),
+                view=modal_view(name, {"response_url": command["response_url"],
+                                       "ctx": Context.from_command(command).to_dict()}),
             )
             return
         if not valid_name(name):
             ack(text=":warning: give it a name first: `/emojify <name> <image url>`")
             return
         ack(text=f":hourglass_flowing_sand: emojifying `:{name}:`…")
-        finish(command["response_url"], user, name, url)
+        finish(command["response_url"], Context.from_command(command), name, url, "url")
 
     @app.shortcut(SHORTCUT_CALLBACK)
     def emojify_message(ack, shortcut, client):
@@ -242,7 +250,8 @@ def create_app(emojifier: Emojifier, command: str = "/emojify", public: bool = T
         url, label = found
         client.views_open(
             trigger_id=shortcut["trigger_id"],
-            view=modal_view(guess_name(label), {"response_url": shortcut["response_url"], "url": url}, label),
+            view=modal_view(guess_name(label), {"response_url": shortcut["response_url"], "url": url,
+                                                "ctx": Context.from_payload(shortcut).to_dict()}, label),
         )
 
     @app.view(MODAL_CALLBACK)
@@ -255,13 +264,14 @@ def create_app(emojifier: Emojifier, command: str = "/emojify", public: bool = T
             ack(response_action="errors", errors={"name": "Use lowercase letters, numbers, _ and -"})
             return
         url = meta.get("url")
+        source = "message" if url else "upload"
         if not url:
             files = (values.get("file") or {}).get("value", {}).get("files") or []
             link = (values.get("url") or {}).get("value", {}).get("value")
             if files:
                 url = files[0].get("url_private_download") or files[0].get("url_private")
             elif link:
-                url = link
+                url, source = link, "url"
             else:
                 ack(response_action="errors", errors={"file": "Upload an image or paste a link below"})
                 return
@@ -269,7 +279,9 @@ def create_app(emojifier: Emojifier, command: str = "/emojify", public: bool = T
             ack(response_action="errors", errors={"name": "You're not on this bot's list of emoji makers"})
             return
         ack()
-        finish(meta["response_url"], user, name, url)
+        ctx = Context.from_dict(meta.get("ctx"))
+        ctx.user_id = ctx.user_id or user
+        finish(meta["response_url"], ctx, name, url, source)
 
     return app
 
@@ -309,7 +321,21 @@ def main() -> None:
         # Keep running: the command will explain the problem to whoever uses it.
         log.error("session token check failed: %s", e)
 
-    emojifier = Emojifier(Fetcher(bot_token=bot_token), uploader)
+    archive = None
+    if os.environ.get("S3_BUCKET"):
+        archive = Archive(os.environ["S3_BUCKET"], prefix=os.environ.get("S3_PREFIX", "emojify/"),
+                          region=os.environ.get("AWS_REGION") or None, version=__version__)
+        try:
+            log.info("archive s3://%s/%s: %d emoji so far", archive.bucket, archive.prefix, archive.load())
+        except Exception as e:  # bad keys/policy: keep the bot up, say why
+            log.error("couldn't read the S3 archive (check the IAM policy and keys): %s", e)
+        port = int(os.environ.get("GALLERY_PORT") or 8080)
+        if port:
+            gallery.serve(archive, port, os.environ.get("GALLERY_USER", "emojify"),
+                          os.environ.get("GALLERY_PASSWORD", ""))
+    else:
+        log.info("emoji archive and gallery off (no S3_BUCKET)")
+    emojifier = Emojifier(Fetcher(bot_token=bot_token), uploader, archive)
     generator = None
     if os.environ.get("OPENAI_API_KEY"):
         model = os.environ.get("OPENAI_IMAGE_MODEL") or DEFAULT_MODEL

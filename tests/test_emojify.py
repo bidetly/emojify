@@ -284,3 +284,77 @@ def test_loading_view_shows_prompt_verbatim():
     p = Pending("wow-dungeon", "world of warcraft dungeon", "U1", "https://hooks")
     texts = [b["text"]["text"] for b in loading_view("k", p)["blocks"] if b["type"] == "section"]
     assert "world of warcraft dungeon" in texts and not any("*" in t or "_" in t.replace(":wow-dungeon:", "") for t in texts)
+
+
+# --- archive & gallery ------------------------------------------------------
+
+import threading
+import urllib.request
+
+from emojify.archive import Archive, Context
+from emojify.gallery import serve
+
+
+class FakeS3:
+    def __init__(self):
+        self.objects = {}
+
+    def put_object(self, Bucket, Key, Body, ContentType, **kw):
+        self.objects[Key] = (Body, ContentType)
+
+    def get_object(self, Bucket, Key):
+        return {"Body": io.BytesIO(self.objects[Key][0])}
+
+    def get_paginator(self, _):
+        s3 = self
+
+        class P:
+            def paginate(self, Bucket, Prefix):
+                yield {"Contents": [{"Key": k} for k in sorted(s3.objects) if k.startswith(Prefix)]}
+
+        return P()
+
+
+def test_archive_saves_image_and_record_and_reloads():
+    s3 = FakeS3()
+    a = Archive("b", client=s3, version="9.9")
+    ctx = Context("U1", "joe", "C1", "stonks")
+    rec = a.save("ape", make_emoji(png_bytes(), "ape"), ctx, "ai", prompt="an ape", model="m",
+                 source_url="https://files.slack.com/x")
+    assert rec.image_key.startswith("emojify/") and rec.image_key.endswith("-ape.png")
+    meta = json.loads(s3.objects[rec.image_key[:-4] + ".json"][0])
+    assert meta["channel_name"] == "stonks" and meta["prompt"] == "an ape" and meta["source_url"] is None
+    b = Archive("b", client=s3)
+    assert b.load() == 1 and b.records()[0].user_name == "joe"
+    assert b.image(rec.image_key)[1] == "image/png" and b.image("emojify/other.png") is None
+
+
+def test_archive_failure_does_not_raise():
+    class Broken(FakeS3):
+        def put_object(self, **kw):
+            raise RuntimeError("AccessDenied")
+
+    assert Archive("b", client=Broken()).save("x", make_emoji(png_bytes(), "x"), Context(), "url") is None
+
+
+def test_gallery_serves_page_json_images_and_auth():
+    s3 = FakeS3()
+    a = Archive("b", client=s3)
+    rec = a.save("doge", make_emoji(png_bytes(), "doge"), Context(user_name="joe"), "url")
+    httpd = serve(a, port=0, password="pw")
+    port = httpd.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with pytest.raises(urllib.error.HTTPError) as e:
+            opener.open(base + "/")
+        assert e.value.code == 401
+        auth = {"Authorization": "Basic " + base64.b64encode(b"emojify:pw").decode()}
+        get = lambda p: opener.open(urllib.request.Request(base + p, headers=auth))
+        assert b"emojify" in get("/").read()
+        assert json.loads(get("/api/emoji.json").read())[0]["name"] == "doge"
+        r = get("/img/" + rec.image_key)
+        assert r.headers["Content-Type"] == "image/png"
+        assert opener.open(base + "/healthz").read() == b"ok"
+    finally:
+        httpd.shutdown()

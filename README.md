@@ -18,6 +18,23 @@ Images are trimmed of empty borders, fitted into 128×128 (padded square with tr
 
 It's optional: without `OPENAI_API_KEY` the bot works as before and says AI isn't set up. Each image costs a cent or two at `low` quality (plenty for 128 px). `EMOJIFY_AI_DAILY_LIMIT` (default 50 a day) caps spend. To get a key: sign up at <https://platform.openai.com>, add a payment method and a few dollars of credit under **Settings → Billing**, then create a key under **API keys**. OpenAI may ask you to verify the organization (**Settings → Organization → General**) before it allows image models.
 
+### Archive and gallery
+With `S3_BUCKET` set, every emoji the bot adds is also saved to S3: the exact image Slack got, plus a JSON record next to it (name, who added it, which channel, AI prompt and model if any, source link, size, time). Keys look like `emojify/2026/12/18/20261218T013559Z-party_parrot.gif` / `.json`. Saving is best effort: if S3 is down or the keys are wrong, the emoji is still added and the bot logs why.
+
+The container also serves a gallery on port 8080 (published as `8088` on the host by `compose.yml`; change it with `GALLERY_HOST_PORT`): a searchable grid of every archived emoji, filterable by AI vs images, and click one to see who made it, where, the prompt and a download link. Set `GALLERY_PASSWORD` to require a login (user `emojify`). Records are read from the bucket once at startup and kept in memory. Emoji deleted in Slack stay in the archive.
+
+**IAM:** create an IAM user (e.g. `emojify-bot`) with an access key and only this policy. It can read and write the bucket, nothing else:
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Effect": "Allow", "Action": "s3:ListBucket", "Resource": "arn:aws:s3:::emojify-bidetly"},
+    {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject"], "Resource": "arn:aws:s3:::emojify-bidetly/*"}
+  ]
+}
+```
+The bucket can stay private (Block Public Access on): the gallery fetches images through the bot.
+
 It runs in **Socket Mode** like [stonks](https://github.com/bidetly/stonks): no public URL, no open ports.
 
 ## How it adds emoji (read this)
@@ -83,6 +100,12 @@ set -a; . ./.env; set +a
 | `OPENAI_IMAGE_MODEL` | `gpt-image-2.6-flare` | any OpenAI image model |
 | `OPENAI_IMAGE_QUALITY` | `low` | `low`, `medium` or `high` |
 | `EMOJIFY_AI_DAILY_LIMIT` | `50` | AI images per day (0 = no limit) |
+| `S3_BUCKET` | empty (off) | turns on the archive and gallery |
+| `AWS_REGION` | `us-west-2` | the bucket's region |
+| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | | the IAM user's key |
+| `S3_PREFIX` | `emojify/` | folder inside the bucket |
+| `GALLERY_PASSWORD` | empty (open) | basic-auth password, user `emojify` |
+| `GALLERY_HOST_PORT` | `8088` | host port for the gallery (compose only) |
 | `SLACK_WORKSPACE_URL` | looked up | e.g. `https://yourteam.slack.com/` |
 | `EMOJIFY_COMMAND` | `/emojify` | if you rename the slash command |
 | `LOG_LEVEL` | `INFO` | |
@@ -100,6 +123,8 @@ Errors (name taken, bad image, expired session) are always shown only to the per
 - `emojify/fetch.py`: safe downloads (private-address block, redirect checks, size cap)
 - `emojify/genai.py`: OpenAI image API client (falls back to cutting out a plain background if a model can't do transparency)
 - `emojify/ai.py`: the AI preview flow and its buttons
+- `emojify/archive.py`: S3 copies and JSON records
+- `emojify/gallery.py`: the web gallery (stdlib HTTP server, one page)
 - `emojify/uploader.py`: the `emoji.add` call and Slack's error codes
 
 ## Versioning
