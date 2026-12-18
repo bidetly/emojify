@@ -146,6 +146,10 @@ dialog::backdrop{background:#000a}dialog img{display:block;margin:0 auto 14px;wi
 dialog h2{font:18px ui-monospace,Menlo,monospace;text-align:center;margin:0 0 12px}
 dl{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:0}dt{color:var(--dim)}dd{margin:0;overflow-wrap:anywhere}
 .sizes{display:flex;justify-content:center;align-items:end;gap:14px;margin-bottom:14px}.sizes img{margin:0}
+.copy{background:none;border:1px solid var(--line);color:var(--dim);border-radius:6px;cursor:pointer;font-size:13px;padding:3px 8px;margin-left:8px;vertical-align:middle}
+.copy:hover{color:var(--text);border-color:var(--accent)}.copy.ok{color:var(--bg);background:var(--accent);border-color:var(--accent)}
+.e{position:relative}.e .copy{position:absolute;top:6px;right:6px;margin:0;padding:2px 6px;font-size:12px;opacity:0}.e:hover .copy,.e .copy:focus{opacity:1}
+@media (hover:none){.e .copy{opacity:1}}
 button.x{float:right;background:none;border:0;color:var(--dim);font-size:22px;cursor:pointer}
 </style></head><body>
 <header><h1>emojify <span>gallery</span></h1>
@@ -156,6 +160,7 @@ button.x{float:right;background:none;border:0;color:var(--dim);font-size:22px;cu
 <dialog id="d"></dialog>
 <script>
 let all=[],filter="all";
+const COPY='<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" style="vertical-align:-1px"><rect x="5" y="5" width="9" height="9" rx="1.5"/><path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5"/></svg>';
 const $=s=>document.querySelector(s),esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const img=r=>"/img/"+r.image_key.split("/").map(encodeURIComponent).join("/");
 const when=s=>new Date(s).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"});
@@ -165,13 +170,14 @@ function render(){
     (!q||[r.name,r.prompt,r.user_name,r.channel_name].some(v=>(v||"").toLowerCase().includes(q))));
   $("#count").textContent=rows.length+" of "+all.length;
   $("#grid").innerHTML=rows.length?rows.map((r,i)=>`<div class="e" data-i="${all.indexOf(r)}" title="${esc(r.prompt||r.name)}">
+    <button class="copy" data-copy=":${esc(r.name)}:" title="Copy :${esc(r.name)}:">${COPY}</button>
     <img loading="lazy" src="${img(r)}" alt=":${esc(r.name)}:"><div class="n">:${esc(r.name)}:</div>
     <div class="m ${r.source==="ai"?"ai":""}">${r.source==="ai"?"AI · ":""}${esc(r.user_name||"")}</div></div>`).join("")
     :`<div id="empty">${all.length?"Nothing matches.":"No emoji yet. Go /emojify something."}</div>`;
 }
 function show(r){
   const row=(k,v)=>v?`<dt>${k}</dt><dd>${v}</dd>`:"";
-  $("#d").innerHTML=`<button class="x" onclick="d.close()">×</button><h2>:${esc(r.name)}:</h2>
+  $("#d").innerHTML=`<button class="x" onclick="d.close()">×</button><h2>:${esc(r.name)}:<button class="copy" data-copy=":${esc(r.name)}:" title="Copy :${esc(r.name)}:">${COPY} Copy</button></h2>
   <div class="sizes"><img src="${img(r)}" style="width:128px;height:128px"><img src="${img(r)}" style="width:32px;height:32px"><img src="${img(r)}" style="width:22px;height:22px"></div>
   <dl>${row("Prompt",esc(r.prompt))}${row("Model",esc(r.model))}${row("Added by",esc(r.user_name||r.user_id))}
   ${row("Channel",r.channel_name?"#"+esc(r.channel_name):esc(r.channel_id))}${row("When",esc(when(r.created_at)))}
@@ -180,6 +186,19 @@ function show(r){
   <dt></dt><dd><a style="color:var(--accent)" href="${img(r)}" download="${esc(r.name)}.${r.content_type.split("/")[1]}">Download</a></dd></dl>`;
   $("#d").showModal();
 }
+// Copy works on plain http too (navigator.clipboard needs https, so fall back to execCommand).
+async function copy(text){
+  try{if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(text);return true}}catch(e){}
+  const t=document.createElement("textarea");t.value=text;t.setAttribute("readonly","");t.style.cssText="position:fixed;opacity:0";
+  (document.querySelector("dialog[open]")||document.body).appendChild(t);t.select();
+  let ok=false;try{ok=document.execCommand("copy")}catch(e){}t.remove();return ok;
+}
+document.addEventListener("click",async e=>{
+  const b=e.target.closest(".copy");if(!b)return;e.stopPropagation();
+  const ok=await copy(b.dataset.copy),old=b.innerHTML;
+  b.classList.add("ok");b.textContent=ok?"Copied!":"Press ⌘C";
+  setTimeout(()=>{b.classList.remove("ok");b.innerHTML=old},1200);
+},true);
 $("#q").oninput=render;
 document.querySelectorAll(".chip").forEach(c=>c.onclick=()=>{document.querySelectorAll(".chip").forEach(x=>x.classList.toggle("on",x===c));filter=c.dataset.f;render()});
 $("#grid").onclick=e=>{const el=e.target.closest(".e");if(el)show(all[+el.dataset.i])};
