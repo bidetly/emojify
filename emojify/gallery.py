@@ -19,21 +19,19 @@ import threading
 from collections import OrderedDict
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from urllib.parse import unquote
 
-from . import __version__
+from . import __version__, icons
 from .archive import Archive
 
 log = logging.getLogger("emojify.gallery")
 
 CACHE_BYTES = 64 * 1024 * 1024
 
-STATIC = Path(__file__).with_name("static")
 ICONS = {
-    "/favicon.ico": ("favicon.ico", "image/x-icon"),
-    "/favicon.png": ("favicon.png", "image/png"),
-    "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png"),
+    "/favicon.ico": (icons.FAVICON_ICO, "image/x-icon"),
+    "/favicon.png": (icons.FAVICON_PNG, "image/png"),
+    "/apple-touch-icon.png": (icons.APPLE_TOUCH_ICON_PNG, "image/png"),
 }
 
 
@@ -100,8 +98,8 @@ def make_handler(archive: Archive, user: str = "", password: str = ""):
             if path == "/healthz":
                 return self._send(200, b"ok", "text/plain")
             if path in ICONS:
-                name, ctype = ICONS[path]
-                return self._send(200, (STATIC / name).read_bytes(), ctype, {"Cache-Control": "public, max-age=86400"})
+                body, ctype = ICONS[path]
+                return self._send(200, body, ctype, {"Cache-Control": "public, max-age=86400"})
             if not self._authorized():
                 return
             try:

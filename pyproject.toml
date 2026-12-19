@@ -20,9 +20,6 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools]
 packages = ["emojify"]
 
-[tool.setuptools.package-data]
-emojify = ["static/*"]
-
 [tool.setuptools.dynamic]
 version = {attr = "emojify.__version__"}
 
