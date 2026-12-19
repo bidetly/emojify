@@ -377,6 +377,11 @@ def test_gallery_serves_page_json_images_and_auth():
         r = get("/img/" + rec.image_key)
         assert r.headers["Content-Type"] == "image/png"
         assert opener.open(base + "/healthz").read() == b"ok"
+        assert b'rel="icon"' in get("/").read()
+        for icon, ctype in [("/favicon.ico", "image/x-icon"), ("/favicon.png", "image/png"),
+                            ("/apple-touch-icon.png", "image/png")]:
+            r = opener.open(base + icon)  # no login needed
+            assert r.headers["Content-Type"] == ctype and len(r.read()) > 100
     finally:
         httpd.shutdown()
 

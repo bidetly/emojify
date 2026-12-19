@@ -4,6 +4,7 @@ GET /                 the page (search, filter, click for details)
 GET /api/emoji.json   all records, newest first
 GET /img/<key>        an archived image (only keys that belong to a record)
 GET /healthz          "ok"
+GET /favicon.ico, /favicon.png, /apple-touch-icon.png   the bot's avatar (no login needed)
 
 Optional HTTP basic auth with GALLERY_USER / GALLERY_PASSWORD.
 """
@@ -18,6 +19,7 @@ import threading
 from collections import OrderedDict
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import unquote
 
 from . import __version__
@@ -26,6 +28,13 @@ from .archive import Archive
 log = logging.getLogger("emojify.gallery")
 
 CACHE_BYTES = 64 * 1024 * 1024
+
+STATIC = Path(__file__).with_name("static")
+ICONS = {
+    "/favicon.ico": ("favicon.ico", "image/x-icon"),
+    "/favicon.png": ("favicon.png", "image/png"),
+    "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png"),
+}
 
 
 class ImageCache:
@@ -90,6 +99,9 @@ def make_handler(archive: Archive, user: str = "", password: str = ""):
             path = self.path.split("?", 1)[0]
             if path == "/healthz":
                 return self._send(200, b"ok", "text/plain")
+            if path in ICONS:
+                name, ctype = ICONS[path]
+                return self._send(200, (STATIC / name).read_bytes(), ctype, {"Cache-Control": "public, max-age=86400"})
             if not self._authorized():
                 return
             try:
@@ -126,6 +138,7 @@ def serve(archive: Archive, port: int = 8080, user: str = "emojify", password: s
 PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>emojify gallery</title>
+<link rel="icon" href="/favicon.ico" sizes="48x48"><link rel="icon" type="image/png" href="/favicon.png"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>
 :root{--bg:#16121c;--card:#221b2b;--line:#352a42;--text:#eee8f5;--dim:#a99bb8;--accent:#f5c542;--ai:#b98cff}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.4 system-ui,-apple-system,Segoe UI,sans-serif}
