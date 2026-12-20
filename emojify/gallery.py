@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import hmac
+import html
 import json
 import logging
 import threading
@@ -23,6 +24,7 @@ from urllib.parse import unquote
 
 from . import __version__, icons
 from .archive import Archive
+from .version import git_sha
 
 log = logging.getLogger("emojify.gallery")
 
@@ -62,6 +64,9 @@ class ImageCache:
 
 def make_handler(archive: Archive, user: str = "", password: str = ""):
     cache = ImageCache()
+    sha = git_sha()
+    label = f"emojify {__version__}" + (f" · {sha[:7]}" if sha != "unknown" else "")
+    page = PAGE.replace("{{VERSION}}", html.escape(label)).encode()
     expected = "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode() if password else None
 
     class Handler(BaseHTTPRequestHandler):
@@ -104,7 +109,7 @@ def make_handler(archive: Archive, user: str = "", password: str = ""):
                 return
             try:
                 if path in ("/", "/index.html"):
-                    return self._send(200, PAGE.encode(), "text/html; charset=utf-8",
+                    return self._send(200, page, "text/html; charset=utf-8",
                                       {"Content-Security-Policy": "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self'"})
                 if path == "/api/emoji.json":
                     recs = [asdict(r) for r in reversed(archive.records())]
@@ -162,6 +167,7 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:0}dt{color:va
 .e{position:relative}.e .copy{position:absolute;top:6px;right:6px;margin:0;padding:2px 6px;font-size:12px;opacity:0}.e:hover .copy,.e .copy:focus{opacity:1}
 @media (hover:none){.e .copy{opacity:1}}
 @media (max-width:480px){header{padding:12px 14px;gap:10px}input{min-width:0;flex-basis:100%;order:3}main{padding:14px;gap:10px}}
+footer{color:var(--dim);opacity:.5;font-size:11px;text-align:center;padding:4px 20px 24px}
 button.x{float:right;background:none;border:0;color:var(--dim);font-size:22px;cursor:pointer}
 </style></head><body>
 <header><h1>emojify <span>gallery</span></h1>
@@ -169,6 +175,7 @@ button.x{float:right;background:none;border:0;color:var(--dim);font-size:22px;cu
 <div class="chips"><button class="chip on" data-f="all">All</button><button class="chip" data-f="ai">AI</button><button class="chip" data-f="img">Images</button></div>
 <span id="count"></span></header>
 <main id="grid"></main>
+<footer>{{VERSION}}</footer>
 <dialog id="d"></dialog>
 <script>
 let all=[],filter="all";
