@@ -139,10 +139,10 @@ PAGE = """<!doctype html>
 <link rel="icon" href="/favicon.ico" sizes="48x48"><link rel="icon" type="image/png" href="/favicon.png"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>
 :root{--bg:#16121c;--card:#221b2b;--line:#352a42;--text:#eee8f5;--dim:#a99bb8;--accent:#f5c542;--ai:#b98cff}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.4 system-ui,-apple-system,Segoe UI,sans-serif}
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%;text-size-adjust:100%}img{max-width:100%}body{margin:0;overflow-x:hidden;background:var(--bg);color:var(--text);font:15px/1.4 system-ui,-apple-system,Segoe UI,sans-serif}
 header{position:sticky;top:0;z-index:2;background:var(--bg);border-bottom:1px solid var(--line);padding:14px 20px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
 h1{font-size:20px;margin:0 8px 0 0}h1 span{color:var(--accent)}
-input{flex:1;min-width:200px;background:var(--card);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:9px 12px;font-size:15px}
+input{flex:1;min-width:200px;background:var(--card);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:9px 12px;font-size:16px}
 .chips{display:flex;gap:6px}.chip{background:var(--card);border:1px solid var(--line);color:var(--dim);border-radius:999px;padding:6px 12px;cursor:pointer;font-size:13px}
 .chip.on{color:var(--bg);background:var(--accent);border-color:var(--accent)}
 #count{color:var(--dim);font-size:13px}
@@ -161,10 +161,11 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:0}dt{color:va
 .copy:hover{color:var(--text);border-color:var(--accent)}.copy.ok{color:var(--bg);background:var(--accent);border-color:var(--accent)}
 .e{position:relative}.e .copy{position:absolute;top:6px;right:6px;margin:0;padding:2px 6px;font-size:12px;opacity:0}.e:hover .copy,.e .copy:focus{opacity:1}
 @media (hover:none){.e .copy{opacity:1}}
+@media (max-width:480px){header{padding:12px 14px;gap:10px}input{min-width:0;flex-basis:100%;order:3}main{padding:14px;gap:10px}}
 button.x{float:right;background:none;border:0;color:var(--dim);font-size:22px;cursor:pointer}
 </style></head><body>
 <header><h1>emojify <span>gallery</span></h1>
-<input id="q" type="search" placeholder="Search names, prompts, people, channels…" autofocus>
+<input id="q" type="search" placeholder="Search names, prompts, people, channels…">
 <div class="chips"><button class="chip on" data-f="all">All</button><button class="chip" data-f="ai">AI</button><button class="chip" data-f="img">Images</button></div>
 <span id="count"></span></header>
 <main id="grid"></main>
@@ -211,6 +212,8 @@ document.addEventListener("click",async e=>{
   setTimeout(()=>{b.classList.remove("ok");b.innerHTML=old},1200);
 },true);
 $("#q").oninput=render;
+// Focus search only with a mouse: on phones it pops the keyboard and iOS zooms in on load.
+if(matchMedia("(hover:hover) and (pointer:fine)").matches)$("#q").focus();
 document.querySelectorAll(".chip").forEach(c=>c.onclick=()=>{document.querySelectorAll(".chip").forEach(x=>x.classList.toggle("on",x===c));filter=c.dataset.f;render()});
 $("#grid").onclick=e=>{const el=e.target.closest(".e");if(el)show(all[+el.dataset.i])};
 fetch("/api/emoji.json").then(r=>r.json()).then(j=>{all=j;render()});
